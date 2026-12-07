@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0
+Centre of Lift marker; Build Outside Bench toggle to build past the workbench; Smart Piping works with swQolSuite.
+
+## 0.5.0
+Save Folders: the Save and Load menus show your vehicle groups as folders.
+
+## 0.4.2
+Smart Piping works again after the November 28 Stormworks update.
+
+## 0.4.1
+Fast Autosave: with Grid Lines on, spawning from the workbench and the periodic autosave no longer rebuild every part of the vehicle twice for the autosave picture (setting fast_autosave; the autosave picture then shows the grid lines).
+
+## 0.4.0
+Logic view hover focus, smaller logic nodes, and a hex field for custom colours.
+
 ## 0.3.1
 Build Time keeps counting when a vehicle is taken back to the workbench.
 

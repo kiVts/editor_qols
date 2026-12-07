@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "settings": [
+    {"id":"smart_piping","type":"bool","default":true,"restart":true,"description":"Pipes you place connect to the pipes next to them by themselves."},
+    {"id":"pipe_bypass","type":"enum","default":"Left Alt","choices":["Left Alt","Left Ctrl","Left Shift","None"],"restart":true,"description":"Hold this key while placing a pipe to leave it unconnected: Left Alt, Left Ctrl, Left Shift or None."},
+    {"id":"settings_copy","type":"bool","default":true,"restart":true,"description":"Copy and Paste buttons for a block's settings in the vehicle editor."},
+    {"id":"copy_key","type":"keybind","section":"input","key":"editor_qol.copy","default":"Ctrl+C","restart":true,"description":"Copies the selected block's settings."},
+    {"id":"paste_key","type":"keybind","section":"input","key":"editor_qol.paste","default":"Ctrl+V","restart":true,"description":"Pastes them into another block of the same kind."},
+    {"id":"spawn_info","type":"bool","default":true,"restart":true,"description":"The Spawn button's tooltip shows the weight with fluids and the vehicle's size."},
+    {"id":"build_time","type":"bool","default":true,"restart":true,"description":"The Load and Save menus show how long you've spent building each vehicle."},
+    {"id":"build_time_afk_minutes","type":"int","default":5,"min":0,"max":60,"restart":true,"description":"Build Time stops counting after this many minutes without keyboard or mouse input. 0 keeps counting while the game is in front."},
+    {"id":"logic_focus","type":"bool","default":true,"restart":true,"description":"In the logic view, hovering a node fades every node and link that isn't connected to it."},
+    {"id":"logic_focus_opacity","type":"int","default":50,"min":0,"max":100,"restart":true,"description":"Opacity, in percent, of the nodes and links Logic Focus fades while a node is hovered."},
+    {"id":"logic_node_size","type":"int","default":90,"min":50,"max":150,"restart":true,"description":"Size of the logic nodes in the logic view, in percent of the game's own size."},
+    {"id":"logic_hover_size","type":"int","default":130,"min":100,"max":200,"restart":true,"description":"Size of the hovered logic node and the nodes connected to it, in percent of the other nodes' size."},
+    {"id":"hex_color","type":"bool","default":true,"restart":true,"description":"A hex colour field next to Custom Colours in paint mode, linked to the colour sliders."},
+    {"id":"fast_autosave","type":"bool","default":true,"restart":true,"description":"With Grid Lines on, spawning from the workbench and the editor's autosave no longer freeze a large vehicle for a moment rebuilding its meshes twice for the autosave picture (that picture then shows the grid lines)."},
+    {"id":"save_folders","type":"bool","default":true,"restart":true,"description":"The Save and Load menus show your vehicle groups as folders: open one with its card, make one with New folder. Folders are the game's own groups, so they stay without the mod."},
+    {"id":"centre_of_lift","type":"bool","default":true,"restart":true,"description":"The Centre of Mass button also shows the centre of lift in blue: where the game's own air lift (on every upward-facing block, wings and fins) acts in level flight."},
+    {"id":"centre_of_lift_speed","type":"int","default":50,"min":20,"max":150,"restart":true,"description":"Centre of Lift: the flight speed, in m/s, it's worked out for. The game's air forces start at 15 m/s."},
+    {"id":"centre_of_lift_angle","type":"int","default":5,"min":0,"max":20,"restart":true,"description":"Centre of Lift: how far, in degrees, the nose is above the flight path. Wing parts lift more with a higher nose, so this moves the centre towards them."},
+    {"id":"build_outside","type":"bool","default":true,"restart":true,"description":"A button in the vehicle editor's right-hand column that lets you build past the workbench's edges, up to the game's own size limit."}
+  ]
+}
