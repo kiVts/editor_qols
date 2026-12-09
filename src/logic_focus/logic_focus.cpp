@@ -260,7 +260,16 @@ bool install(const Settings& s) {
         if (v <= 0) return unavailable("the game's logic view code differs from the supported version");
     if (fields.camera[1] != fields.camera[0] + 8 || fields.camera[2] != fields.camera[0] + 16)
         return unavailable("the game's logic view code differs from the supported version");
-    bool consistent = fields.hovered == at_offset<int32_t>(node_hover, p::node_hover_hovered) &&
+    // The editor fields, read from three windows, must keep their layout: the hovered node, its voxel right after it,
+    // its body and the drag start further on; the three node radii side by side.
+    bool consistent = fields.hovered_voxel[0] == at_offset<int32_t>(link_hover, p::link_hover_x) &&
+                      fields.hovered_voxel[1] == at_offset<int32_t>(link_hover, p::link_hover_y) &&
+                      fields.hovered_voxel[2] == at_offset<int32_t>(link_hover, p::link_hover_z) &&
+                      fields.hovered_voxel[0] == fields.hovered + 8 && fields.hovered_voxel[1] == fields.hovered + 12 &&
+                      fields.hovered_voxel[2] == fields.hovered + 16 && fields.hovered_body == fields.hovered + 0x18 &&
+                      fields.drag == fields.hovered + 0x20 && fields.radius[1] == fields.radius[0] + 4 &&
+                      fields.radius[2] == fields.radius[0] + 8;
+    consistent = consistent && fields.hovered == at_offset<int32_t>(node_hover, p::node_hover_hovered) &&
                       fields.node_radius == at_offset<int8_t>(node_small, p::node_small_radius) &&
                       fields.radius[0] == at_offset<int32_t>(node_size, p::node_size_c) && fields.ring_colour > 0;
     for (int32_t v : {fields.hovered, fields.drag, fields.hovered_body, fields.hovered_voxel[0], fields.hovered_voxel[1],

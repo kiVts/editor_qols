@@ -6,6 +6,9 @@ inline constexpr const char* grid_relayout =
 // save_fill: save view: (re)build its grid from data/vehicles (view, context, clear). Matches per build: [1, 1, 1, 1, 1]
 inline constexpr const char* save_fill =
     "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 80 FE FF FF 48 81 EC 80 02 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 70 01 00 00";
+// save_fill, as Stormworks v1.15.28 builds it (a smaller stack frame; same arguments and fields).
+inline constexpr const char* save_fill_1_15_28 =
+    "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 90 FE FF FF 48 81 EC 70 02 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 68 01 00 00 41 0F B6 F8 4C 8B F2 48 89 55 B0 4C 8B E9 48 89 8D 80 00 00 00 33 F6 44 8B FE 89 74 24 60 48 89 B5 90 00 00 00 48 89 B5 98 00 00 00 89 B5 A0 00 00 00 48 89 74 24 78 48 89 75 80 48 8D 4C 24 78 E8 ?? ?? ?? ?? 90 48 89 75 68 48 89 75 70 89 75 70 8D 56 01 48 8D 4D 68 E8 ?? ?? ?? ?? 44 8B 45 70 49 FF C0 48 8D 15 ?? ?? ?? ?? 4C 8B 65 68 49 8B CC";
 // dropdown_fill: file grid: refill the group dropdown (grid, context, groups*). Matches per build: [1, 1, 1, 1, 1]
 inline constexpr const char* dropdown_fill =
     "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 40 48 8B EA 48 8B F1 33 DB 4C 89 81 D8 00 00 00 48 8B 89 E8 00 00 00 E8 ?? ?? ?? ?? 48 8B BE E8 00 00 00 BA 99 0A 00 00 48 8D 4C 24 28 E8 ?? ?? ?? ?? 90 4C 8B C8 41 B8 FF FF FF FF 48 8B D5 48 8B CF E8 ?? ?? ?? ?? 90 48 8B 4C 24 28";

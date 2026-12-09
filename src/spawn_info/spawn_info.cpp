@@ -1,6 +1,6 @@
 // Spawn tooltip: "mass: <filled> (<empty> Empty)" and a Dimensions line, by two mid-hooks in the game's tooltip
-// builder right after it formats the mass and the cost. Every game offset used here is spelled out in a byte window
-// of native_patterns.h that must match exactly once; a missing window switches off only what needs it.
+// builder right after it formats the mass and the cost. Every game offset used here is spelled out in, or read out
+// of, a byte window of native_patterns.h that must match exactly once; a missing window switches off only what needs it.
 #include "spawn_info.h"
 #include "native_patterns.h"
 #include "spawn_math.h"
@@ -41,6 +41,16 @@ Ptr door_manual_vtable = 0, door_custom_vtable = 0;
 std::unique_ptr<hull::Geometry> geometry;
 bool tank_fields = false, door_fields=false;
 std::atomic<bool> bad_layout_logged{false};
+
+// Field offsets read out of the code windows (native_patterns.h) at install.
+struct Fields {
+    int32_t vehicle = 0;      // the editor's vehicle
+    int32_t empty = 0;        // the vehicle's empty mass
+    int32_t parts = 0;        // a body's parts ring
+    int32_t body_mass = 0;    // a body's redistributed mass, its compensating gravity right after
+    int32_t body_gravity = 0;
+};
+Fields fields;
 
 template <class T> T rd(Ptr p, size_t off) { T v; std::memcpy(&v, reinterpret_cast<const void*>(p + off), sizeof v); return v; }
 
@@ -338,7 +348,7 @@ WeightRule read_rule() {
 
 bool current(Ptr body,BodyState& b,uint64_t context) {
     if(!b.valid || b.context!=context) return false;
-    const Ptr ring=body+0x3f0;
+    const Ptr ring=body+fields.parts;
     const Ptr data=rd<Ptr>(ring,0);
     const uint32_t cap=rd<uint32_t>(ring,8),head=rd<uint32_t>(ring,0xc),count=rd<uint32_t>(ring,0x10);
     if(count!=b.parts.size()) return false;
@@ -373,7 +383,7 @@ void rebuild(Ptr body,BodyState& b,uint64_t context,double per_unit,double gas_u
     scratch_parts.clear(); scratch_water.clear();
     bool supported=true,doors=!door_manual_vtable || !door_custom_vtable;
     uint64_t hash=context;
-    if (!each(body + 0x3f0, [&](Ptr part) {
+    if (!each(body + fields.parts, [&](Ptr part) {
             const uint32_t index=static_cast<uint32_t>(b.parts.size());
             b.parts.push_back(part);
             b.keys.push_back(0);
@@ -490,9 +500,9 @@ void rebuild(Ptr body,BodyState& b,uint64_t context,double per_unit,double gas_u
 
 Summary summarize(Ptr editor) {
     Summary s;
-    const Ptr vehicle = rd<Ptr>(editor, 0x13c8);
+    const Ptr vehicle = rd<Ptr>(editor, fields.vehicle);
     if (!vehicle) { s.layout_ok = false; return s; }
-    s.empty = rd<float>(vehicle, 0x298);
+    s.empty = rd<float>(vehicle, fields.empty);
     if(vehicle!=cached_vehicle) {
         bodies.clear(); specials.clear(); definitions.clear(); cached_vehicle=vehicle;
         if(async_weigh) forget_jobs();
@@ -506,11 +516,12 @@ Summary summarize(Ptr editor) {
     ++generation;
     bool complete = each(vehicle, [&](Ptr body) {
         if (!body) return;
-        const float body_gravity=weigh?rd<float>(body,0x730):0;
+        const float body_gravity=weigh?rd<float>(body,fields.body_gravity):0;
         if(!std::isfinite(body_gravity) || body_gravity<0) { s.layout_ok=false; return; }
-        const double per_unit = weigh ? liquid_mass_per_unit(rule, rd<float>(body, 0x72c),body_gravity) : 0;
+        const float body_mass=weigh?rd<float>(body,fields.body_mass):0;
+        const double per_unit = weigh ? liquid_mass_per_unit(rule, body_mass,body_gravity) : 0;
         WeightRule gas_rule=rule; gas_rule.liquid_factor=rule.gas_factor;
-        const double gas_unit=weigh?liquid_mass_per_unit(gas_rule,rd<float>(body,0x72c),body_gravity):0;
+        const double gas_unit=weigh?liquid_mass_per_unit(gas_rule,body_mass,body_gravity):0;
         uint64_t context=kSeed;
         hash_value(context,rule); hash_value(context,per_unit); hash_value(context,gas_unit); hash_value(context,weigh);
         BodyState& b=bodies[body];
@@ -616,9 +627,9 @@ void style_hook(swml4::patch::Registers& r) {
 
 bool read_empty(Ptr editor, double* out) {
     __try {
-        const Ptr vehicle = rd<Ptr>(editor, 0x13c8);
+        const Ptr vehicle = rd<Ptr>(editor, fields.vehicle);
         if (!vehicle) return false;
-        *out = rd<float>(vehicle, 0x298);
+        *out = rd<float>(vehicle, fields.empty);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -672,9 +683,38 @@ Ptr find(const char* name, const char* pattern) {
     return at;
 }
 
+// A field displacement read out of a window: a plausible struct offset or 0.
+int32_t disp(Ptr window, int at) {
+    const int32_t v = rd<int32_t>(window, at);
+    return v > 0 && v < 0x10000 && v % 4 == 0 ? v : 0;
+}
+
+// The hull task's settings and formula windows, the newest form first (each name matches on its own builds only).
+Ptr find_form(const char* name, const char* newest, const char* earlier) {
+    if (const Ptr at = native_find_pattern(newest)) return at;
+    return find(name, earlier);
+}
+
+// The body fields the fluid weight reads, from the mass redistribution window. Its vehicle mass must be the one the
+// tooltip shows.
+bool bind_body_fields() {
+    const Ptr at = find("body_gravity", patterns::body_gravity);
+    if (!at) return false;
+    const int32_t mass = disp(at, patterns::body_mass_read), gravity = disp(at, patterns::body_gravity_write);
+    if (!mass || mass != disp(at, patterns::body_mass_write) || mass != disp(at, patterns::body_mass_again) ||
+        gravity != mass + 4 || disp(at, patterns::vehicle_mass_add) != fields.empty ||
+        disp(at, patterns::vehicle_mass_store) != fields.empty) {
+        swlog("spawn info: the body mass fields read differently than expected");
+        return false;
+    }
+    fields.body_mass = mass;
+    fields.body_gravity = gravity;
+    return true;
+}
+
 void bind_fluid() {
-    if (const Ptr st = find("settings", patterns::settings);
-        st && find("formula", patterns::formula) && find("body_gravity",patterns::body_gravity)) {
+    if (const Ptr st = find_form("settings", patterns::settings_1_15_28, patterns::settings);
+        st && find_form("formula", patterns::formula_1_15_28, patterns::formula) && bind_body_fields()) {
         const int32_t rel=rd<int32_t>(st,1);
         settings_getter = reinterpret_cast<SettingsGetter>(st + 5 + rel);
     }
@@ -695,15 +735,31 @@ void bind_fluid() {
 // The 5 bytes each mid-hook relocates (the last instructions of the windows above).
 constexpr uint8_t kMassExpected[] = {0x90, 0x4C, 0x89, 0x75, 0xDF}; // nop; mov [rbp-0x21], r14
 constexpr uint8_t kCostExpected[] = {0x90, 0x48, 0x89, 0x7D, 0x9F}; // nop; mov [rbp-0x61], rdi
+
+// The editor's vehicle, its empty mass and the bodies' parts ring, from the tooltip builder's own code: both of its
+// windows must name the same vehicle field, and the parts ring must be one {data, cap, head, count} record.
+bool bind_fields(Ptr mass_site, Ptr parts_loop) {
+    fields.vehicle = disp(mass_site, patterns::mass_site_vehicle);
+    fields.empty = disp(mass_site, patterns::mass_site_empty);
+    fields.parts = disp(parts_loop, patterns::parts_loop_data);
+    const bool ok = fields.vehicle && fields.empty && fields.parts &&
+                    disp(parts_loop, patterns::parts_loop_vehicle) == fields.vehicle &&
+                    disp(parts_loop, patterns::parts_loop_cap) == fields.parts + 8 &&
+                    disp(parts_loop, patterns::parts_loop_head) == fields.parts + 0xc &&
+                    disp(parts_loop, patterns::parts_loop_count) == fields.parts + 0x10;
+    if (!ok) swlog("spawn info: the editor vehicle fields read differently than expected");
+    return ok;
+}
 } // namespace
 
 bool install() {
     for (auto& p : esc::patterns::all)
-        if (!std::strcmp(p.name, "string_reserve")) reserve = reinterpret_cast<Reserve>(native_find_pattern(p.bytes));
+        if (!reserve && !std::strcmp(p.name, "string_reserve")) reserve = reinterpret_cast<Reserve>(native_find_pattern(p.bytes));
     const Ptr mass_site = find("mass_site", patterns::mass_site);
     const Ptr cost_site = find("cost_site", patterns::cost_site);
-    const bool walk = find("parts_loop", patterns::parts_loop) && find("part_transform", patterns::part_transform);
-    if (!reserve || !mass_site || !cost_site || !walk) {
+    const Ptr parts_loop = find("parts_loop", patterns::parts_loop);
+    const bool walk = parts_loop && find("part_transform", patterns::part_transform);
+    if (!reserve || !mass_site || !cost_site || !walk || !bind_fields(mass_site, parts_loop)) {
         qol::status(qol::spawn_info, "unavailable: the game's tooltip code differs from the supported version");
         return false;
     }

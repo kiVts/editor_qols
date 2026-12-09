@@ -754,12 +754,10 @@ void row_update_hook(Ptr panel, Ptr traversal, Ptr context, Ptr extra) {
 }
 
 template<class F> bool bind(const char* name, F& out) {
-    for (auto& p : patterns::all) {
-        if (std::strcmp(p.name, name)) continue;
-        out = (F)native_find_pattern(p.bytes);
-        if (!out) swlog("settings copy: game function \"%s\" not found (game updated?)", name);
-        return out != F{};
-    }
+    out = F{};
+    for (auto& p : patterns::all) // the first form that matches (a name can have two)
+        if (!std::strcmp(p.name, name) && (out = (F)native_find_pattern(p.bytes)) != F{}) return true;
+    swlog("settings copy: game function \"%s\" not found (game updated?)", name);
     return false;
 }
 } // namespace

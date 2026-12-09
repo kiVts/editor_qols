@@ -1,6 +1,7 @@
 #include "centre_of_lift.h"
 #include "lift_math.h"
 #include "qol_status.h"
+#include "spawn_info/native_patterns.h"
 #include "tooltip_fit/tooltip_fit.h"
 
 #include "game.h"
@@ -19,10 +20,10 @@
 namespace centre_of_lift {
 namespace {
 using Ptr = uintptr_t;
-constexpr size_t kComPreference = 0xe30, kVehicle = 0x13c8, kVehicleTransform = 0x190;
-constexpr size_t kBodyTransform = 0x2c8, kBodyParts = 0x3f0;
 constexpr size_t kPartPos = 0x18, kPartRot = 0x30, kPartDef = 0x58;
-constexpr size_t kRudderForceSlot = 107, kRudderForceSize = 0x1600, kMonitorSizeSlot = 89;
+constexpr size_t kRudderForceSize = 0x1600, kMonitorSizeSize = 0x100, kMaxSlots = 300;
+// Read out of the game's code at install (see the top of this file).
+size_t g_com_preference = 0, g_vehicle = 0, g_vehicle_transform = 0, g_body_transform = 0, g_body_parts = 0;
 constexpr uint32_t kMaxBodies = 1024, kMaxParts = 400000;
 constexpr uint32_t kComColour = 0xe840da, kLiftColour = 0xffbf59; // native ABGR: purple, blue
 constexpr const char* kTitle = "VEHICLE CENTRES";
@@ -70,26 +71,41 @@ long find_once(const uint8_t* code, size_t size, const char* pattern)
 }
 uint32_t disp32(const uint8_t* at) { uint32_t v; std::memcpy(&v, at, 4); return v; }
 
-bool rudder_fields(Ptr force)
+// The force method: area x 60 for the water part and area x 24 for the air part; the normal's x then z; the mirror
+// flags tested for bit 2 before the force point's 0.5 m along the local y axis. Each pattern once in its code.
+struct RudderForce {
+    long water = -1, air = -1, side = -1, side_z = -1, mirror = -1;
+    explicit RudderForce(const uint8_t* code, size_t size)
+    {
+        water = find_once(code, size, "F3 0F 10 A8 ?? ?? ?? ?? F3 0F 59 2D ?? ?? ?? ?? F3 0F 5D D8");
+        air = find_once(code, size, "F3 0F 10 88 ?? ?? ?? ?? F3 0F 59 0D ?? ?? ?? ?? F3 41 0F 59");
+        side = find_once(code, size, "F3 0F 10 B3 ?? ?? ?? ?? F3 0F 10 A3 ?? ?? ?? ?? 0F 28 D6");
+        side_z = find_once(code, size, "F3 0F 10 AB ?? ?? ?? ?? 0F 28 DC");
+        mirror = find_once(code, size, "44 0F B6 4B ?? 41 83 E1 02 0F 45 C8");
+    }
+    bool found() const { return water >= 0 && air >= 0 && side >= 0 && side_z >= 0 && mirror >= 0; }
+};
+
+bool rudder_fields(const uint8_t* code, size_t size)
 {
-    const auto* code = reinterpret_cast<const uint8_t*>(force);
-    const long water = find_once(code, kRudderForceSize, "F3 0F 10 A8 ?? ?? ?? ?? F3 0F 59 2D ?? ?? ?? ?? F3 0F 5D D8");
-    const long air = find_once(code, kRudderForceSize, "F3 0F 10 88 ?? ?? ?? ?? F3 0F 59 0D ?? ?? ?? ?? F3 41 0F 59");
-    const long side = find_once(code, kRudderForceSize, "F3 0F 10 B3 ?? ?? ?? ?? F3 0F 10 A3 ?? ?? ?? ?? 0F 28 D6");
-    const long side_z = find_once(code, kRudderForceSize, "F3 0F 10 AB ?? ?? ?? ?? 0F 28 DC");
-    const long mirror = find_once(code, kRudderForceSize, "44 0F B6 4B ?? 41 83 E1 02 0F 45 C8");
-    if (water < 0 || air < 0 || side < 0 || side_z < 0 || mirror < 0) return false;
-    const uint32_t area = disp32(code + water + 4), x = disp32(code + side + 4);
-    if (disp32(code + air + 4) != area || disp32(code + side + 12) != x + 4 || disp32(code + side_z + 4) != x + 8) return false;
+    const RudderForce f(code, size);
+    if (!f.found()) return false;
+    const uint32_t area = disp32(code + f.water + 4), x = disp32(code + f.side + 4);
+    if (disp32(code + f.air + 4) != area || disp32(code + f.side + 12) != x + 4 || disp32(code + f.side_z + 4) != x + 8)
+        return false;
     if (area < 0x100 || area > 0x10000 || x < 0x100 || x > 0x10000) return false;
-    g_def_area = area, g_def_side = x, g_def_mirror = code[mirror + 4];
+    g_def_area = area, g_def_side = x, g_def_mirror = code[f.mirror + 4];
     return true;
 }
 
-bool voxel_bounds(Ptr resize)
+long bounds_code(const uint8_t* code, size_t size)
 {
-    const auto* code = reinterpret_cast<const uint8_t*>(resize);
-    const long at = find_once(code, 0x100, "48 8B 41 58 8B 88 ?? ?? ?? ?? 44 8B 80 ?? ?? ?? ?? 8B 90 ?? ?? ?? ?? 44 2B C1 2B 90 ?? ?? ?? ??");
+    return find_once(code, size, "48 8B 41 58 8B 88 ?? ?? ?? ?? 44 8B 80 ?? ?? ?? ?? 8B 90 ?? ?? ?? ?? 44 2B C1 2B 90 ?? ?? ?? ??");
+}
+
+bool voxel_bounds(const uint8_t* code, size_t size)
+{
+    const long at = bounds_code(code, size);
     if (at < 0 || kPartDef != 0x58) return false;
     const uint32_t min_z = disp32(code + at + 6), max_z = disp32(code + at + 13), max_x = disp32(code + at + 19),
                    min_x = disp32(code + at + 28);
@@ -98,14 +114,64 @@ bool voxel_bounds(Ptr resize)
     return true;
 }
 
+Ptr g_text_lo = 0, g_text_hi = 0;
+template <class F> const uint8_t* method_with(Ptr vtable, size_t cap, size_t* size, F&& holds)
+{
+    const uint8_t* hit = nullptr;
+    for (size_t slot = 0; slot < kMaxSlots && vtable + slot * 8 + 8 <= g_image_hi; slot++) {
+        const Ptr fn = *reinterpret_cast<const Ptr*>(vtable + slot * 8);
+        if (fn < g_text_lo || fn >= g_text_hi) break;
+        Ptr begin = 0, end = 0;
+        if (!native_function_bounds(fn, &begin, &end) || begin != fn || end <= begin) continue;
+        const size_t n = end - begin < cap ? end - begin : cap;
+        if (!holds(reinterpret_cast<const uint8_t*>(fn), n)) continue;
+        if (hit) return nullptr;
+        hit = reinterpret_cast<const uint8_t*>(fn), *size = n;
+    }
+    return hit;
+}
+
+// The vehicle's field offsets: the centre of mass draw names the preference, the vehicle and its transform; the centre
+// of mass function it calls reads each body's transform (column by column, 16 floats); the spawn tooltip's part walk
+// names the same vehicle field and the bodies' parts ring.
+bool vehicle_fields(Ptr com_draw, Ptr com_fn)
+{
+    auto at = [](Ptr p, size_t off) { return size_t(disp32(reinterpret_cast<const uint8_t*>(p + off))); };
+    g_com_preference = at(com_draw, 3), g_vehicle = at(com_draw, 42), g_vehicle_transform = at(com_draw, 49);
+    if (at(com_draw, 95) != g_vehicle) return false;
+    // In its loop over the bodies (rbx): x * m[0] + y * m[4] + z * m[8] + m[12], and so on.
+    const auto* code = reinterpret_cast<const uint8_t*>(com_fn);
+    const long t = find_once(code, 0x200,
+        "F3 0F 59 93 ?? ?? 00 00 0F 28 C5 F3 0F 59 83 ?? ?? 00 00 F3 0F 10 5C 24 28 0F 28 CB F3 0F 59 8B ?? ?? 00 00 "
+        "F3 0F 58 D0 0F 28 C4 F3 0F 59 A3 ?? ?? 00 00 F3 0F 59 83 ?? ?? 00 00 F3 0F 58 D1 0F 28 CB F3 0F 59 8B ?? ?? 00 00 "
+        "F3 0F 59 9B ?? ?? 00 00 F3 0F 58 93 ?? ?? 00 00");
+    if (t < 0) return false;
+    g_body_transform = disp32(code + t + 4);
+    const size_t m = g_body_transform;
+    if (disp32(code + t + 15) != m + 0x10 || disp32(code + t + 32) != m + 0x20 || disp32(code + t + 47) != m + 8 ||
+        disp32(code + t + 55) != m + 4 || disp32(code + t + 70) != m + 0x24 || disp32(code + t + 78) != m + 0x28 ||
+        disp32(code + t + 86) != m + 0x30)
+        return false;
+    namespace sp = spawn_info::patterns;
+    const Ptr walk = native_find_pattern(sp::parts_loop);
+    if (!walk || at(walk, sp::parts_loop_vehicle) != g_vehicle) return false;
+    g_body_parts = at(walk, sp::parts_loop_data);
+    if (at(walk, sp::parts_loop_cap) != g_body_parts + 8 || at(walk, sp::parts_loop_head) != g_body_parts + 0xc ||
+        at(walk, sp::parts_loop_count) != g_body_parts + 0x10)
+        return false;
+    for (size_t v : {g_com_preference, g_vehicle, g_vehicle_transform, g_body_transform, g_body_parts})
+        if (v < 8 || v >= 0x10000 || v % 8) return false;
+    return true;
+}
+
 // --- the vehicle --------------------------------------------------------------------------------------------------
 bool editor_state(Ptr editor, bool& shown, Ptr& vehicle)
 {
     __try {
         if (*reinterpret_cast<const Ptr*>(editor) != g_editor_vtable) return false;
-        auto preference = *reinterpret_cast<const uint8_t* const*>(editor + kComPreference);
+        auto preference = *reinterpret_cast<const uint8_t* const*>(editor + g_com_preference);
         shown = preference && *preference != 0;
-        vehicle = *reinterpret_cast<const Ptr*>(editor + kVehicle);
+        vehicle = *reinterpret_cast<const Ptr*>(editor + g_vehicle);
         return vehicle != 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -158,13 +224,13 @@ bool gather(Ptr vehicle, std::vector<Body>& bodies, uint64_t& signature)
             const Ptr body = *reinterpret_cast<const Ptr*>(ring + size_t((bhead + b) % bcap) * 8);
             if (!body) continue;
             for (int i = 0; i < 16; i++) {
-                out.transform[i] = *reinterpret_cast<const float*>(body + kBodyTransform + 4 * i);
+                out.transform[i] = *reinterpret_cast<const float*>(body + g_body_transform + 4 * i);
                 if (!std::isfinite(out.transform[i])) return false;
                 uint32_t bits;
                 std::memcpy(&bits, &out.transform[i], 4);
                 mix(bits);
             }
-            const Ptr q = body + kBodyParts;
+            const Ptr q = body + g_body_parts;
             const Ptr parts = *reinterpret_cast<const Ptr*>(q);
             const uint32_t cap = *reinterpret_cast<const uint32_t*>(q + 8), head = *reinterpret_cast<const uint32_t*>(q + 0xc),
                            count = *reinterpret_cast<const uint32_t*>(q + 0x10);
@@ -195,7 +261,7 @@ bool world_centres(Ptr vehicle, const Vec& lift, Vec& lift_world, Vec& mass_worl
     __try {
         float com[3] = {};
         if (g_com(vehicle, com) != com) return false;
-        const auto* v = reinterpret_cast<const double*>(vehicle + kVehicleTransform);
+        const auto* v = reinterpret_cast<const double*>(vehicle + g_vehicle_transform);
         lift_world = {v[0] * lift.x + v[4] * lift.y + v[8] * lift.z + v[12], v[1] * lift.x + v[5] * lift.y + v[9] * lift.z + v[13],
                       v[2] * lift.x + v[6] * lift.y + v[10] * lift.z + v[14]};
         mass_world = {com[0], com[1], com[2]};
@@ -302,12 +368,26 @@ bool install(int speed, int angle)
         return off("editor code not recognised");
     }
     g_editor_vtable = addrs().editor_vtable;
+    HMODULE exe = GetModuleHandleW(nullptr);
+    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exe);
+    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const uint8_t*>(exe) + dos->e_lfanew);
+    g_image_lo = reinterpret_cast<Ptr>(exe), g_image_hi = g_image_lo + nt->OptionalHeader.SizeOfImage;
+    const auto* sec = IMAGE_FIRST_SECTION(nt);
+    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; i++)
+        if (!std::memcmp(sec[i].Name, ".text", 6))
+            g_text_lo = g_image_lo + sec[i].VirtualAddress, g_text_hi = g_text_lo + sec[i].Misc.VirtualSize;
+    if (!g_text_lo) return off("the game's code section was not found");
     g_rudder_vtable = native_find_vtable("c_scene_vehicle_component_rudder");
-    if (!g_rudder_vtable || !rudder_fields(*reinterpret_cast<const Ptr*>(g_rudder_vtable + kRudderForceSlot * 8))) {
+    size_t size = 0;
+    const uint8_t* force = g_rudder_vtable ? method_with(g_rudder_vtable, kRudderForceSize, &size,
+        [](const uint8_t* code, size_t n) { return RudderForce(code, n).found(); }) : nullptr;
+    if (!force || !rudder_fields(force, size)) {
         return off("the game's wing code differs from the supported version");
     }
     const Ptr monitor = native_find_vtable("c_scene_vehicle_component_monitor");
-    if (!monitor || !voxel_bounds(*reinterpret_cast<const Ptr*>(monitor + kMonitorSizeSlot * 8))) {
+    const uint8_t* resize = monitor ? method_with(monitor, kMonitorSizeSize, &size,
+        [](const uint8_t* code, size_t n) { return bounds_code(code, n) >= 0; }) : nullptr;
+    if (!resize || !voxel_bounds(resize, size)) {
         return off("the game's part size code differs from the supported version");
     }
     g_def_mass = game_field("definition", 0x2b0);
@@ -317,14 +397,12 @@ bool install(int speed, int angle)
     if (!g_def_mass || !g_def_chord || !g_def_kind || g_def_chord + 12 != g_def_side) {
         return off("the game's part data differs from the supported version");
     }
-    HMODULE exe = GetModuleHandleW(nullptr);
-    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exe);
-    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const uint8_t*>(exe) + dos->e_lfanew);
-    g_image_lo = reinterpret_cast<Ptr>(exe), g_image_hi = g_image_lo + nt->OptionalHeader.SizeOfImage;
+    // The centre of mass draw: its preference, its colour, the vehicle, its transform and the call to the centre of
+    // mass function with the vehicle. The field displacements are left open and read by vehicle_fields().
     constexpr const char* kComDraw =
-        "49 8B 87 30 0E 00 00 80 38 00 0F 84 ?? ?? ?? ?? C6 44 24 ?? FF 41 B1 E8 41 B0 40 B2 DA 48 8D 4C 24 ?? E8 ?? ?? ?? ?? "
-        "49 8B 97 C8 13 00 00 48 81 C2 90 01 00 00 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? F2 0F 10 0D ?? ?? ?? ?? "
-        "48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 95 ?? ?? ?? ?? 49 8B 8F C8 13 00 00 E8";
+        "49 8B 87 ?? ?? 00 00 80 38 00 0F 84 ?? ?? ?? ?? C6 44 24 ?? FF 41 B1 E8 41 B0 40 B2 DA 48 8D 4C 24 ?? E8 ?? ?? ?? ?? "
+        "49 8B 97 ?? ?? 00 00 48 81 C2 ?? ?? 00 00 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? F2 0F 10 0D ?? ?? ?? ?? "
+        "48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 95 ?? ?? ?? ?? 49 8B 8F ?? ?? 00 00 E8";
     const Ptr com_draw = native_find_pattern(kComDraw);
     // The six-argument mesh helper, its whole body with only the call displacement masked.
     const Ptr marker = native_find_pattern(
@@ -339,6 +417,9 @@ bool install(int speed, int angle)
     int32_t rel;
     std::memcpy(&rel, reinterpret_cast<const void*>(com_draw + call), 4);
     g_com = reinterpret_cast<ComFn>(after + rel);
+    if (!vehicle_fields(com_draw, reinterpret_cast<Ptr>(g_com))) {
+        return off("the game's vehicle data differs from the supported version");
+    }
     if (!hook_address(marker, reinterpret_cast<void*>(&marker_detour), reinterpret_cast<void**>(&g_marker))) {
         return off("could not hook the centre of mass draw");
     }

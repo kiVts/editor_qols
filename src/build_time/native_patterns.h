@@ -41,4 +41,42 @@ inline constexpr int editor_enter_return_at = 0x506;
 inline constexpr int editor_enter_return_reset = 0x5d;
 // Offset of movss xmm6, [rip+disp32] inside thumb_rows: the row height, which is also the name row y.
 inline constexpr int thumb_rows_pitch_load = 0x62;
+// The editor functions above as Stormworks v1.15.28 builds them: the same arguments and results, some of the editor's
+// fields elsewhere. Tried first; the forms above are for earlier builds.
+inline constexpr const char* editor_load_1_15_28 =
+    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 4C 89 4C 24 20 57 41 54 41 55 41 56 41 57 48 81 EC C0 00 00 00 4D "
+    "8B E1 48 8B DA 4C 8B F1 48 8B 51 08 48 8B 89 00 14 00 00 E8 ?? ?? ?? ?? 33 ED 48 89 6C 24 70 48 89 6C 24 78 89 "
+    "AC 24 80 00 00 00 4D 8B 9E A8 08 00 00 49 81 C3 90 01 00 00 49 8B 46 70 4C 8D 80 88 B8 0B 00 4D 8B 96 58 21 00 "
+    "00 49 83 C2 48";
+inline constexpr const char* editor_save_1_15_28 =
+    "4C 89 4C 24 20 4C 89 44 24 18 48 89 54 24 10 48 89 4C 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E9 "
+    "48 81 EC 98 00 00 00 4D 8B F9 4C 8B E2 48 8B F1 33 FF 89 7D AF 48 89 7D B7 48 89 7D BF 48 8D 4D B7 E8 ?? ?? ?? "
+    "?? 90 C7 45 BF 0E 00 00 00 8D 57 0F 48 8D 4D B7 E8 ?? ?? ?? ?? 8B 5D BF 44 8D 43 01 48 8D 15 ?? ?? ?? ?? 4C 8B "
+    "6D B7 49 8B CD E8 ?? ?? ?? ?? 90 48 89 7D D7 48 89 7D DF 48 8D 4D D7 E8 ?? ?? ?? ?? 41 BE 01 00 00 00 44 89 75 "
+    "AF 41 8B 57 08 03 D3 89 55 DF FF C2 48 8D 4D D7";
+inline constexpr const char* save_selection_1_15_28 =
+    "4C 89 4C 24 20 4C 89 44 24 18 48 89 54 24 10 48 89 4C 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E9 "
+    "48 81 EC 98 00 00 00 4D 8B F9 4C 8B E2 48 8B F1 33 FF 89 7D AF 48 89 7D B7 48 89 7D BF 48 8D 4D B7 E8 ?? ?? ?? "
+    "?? 90 C7 45 BF 0E 00 00 00 8D 57 0F 48 8D 4D B7 E8 ?? ?? ?? ?? 8B 5D BF 8D 43 01 89 45 7F 44 8B C0 48 8D 15 ?? "
+    "?? ?? ?? 4C 8B 6D B7 49 8B CD E8 ?? ?? ?? ?? 90 48 89 7D D7 48 89 7D DF 48 8D 4D D7 E8 ?? ?? ?? ?? 41 BE 01 00 "
+    "00 00 44 89 75 AF 41 8B 57 08 03 D3 89 55 DF";
+inline constexpr const char* editor_reset_1_15_28 =
+    "48 89 5C 24 08 57 48 83 EC 50 4C 8B 81 00 14 00 00 33 FF 48 8B D9 41 39 78 10 0F 84 ?? ?? ?? ?? 41 8B 40 0C 33 "
+    "D2 41 F7 70 08 49 8B 00 48 89 7C 24 20 89 7C 24 28 0F 10 44 24 20 48 8B 14 D0 48 89 54 24 30 F2 0F 10 4C 24 30 "
+    "0F 11 81 60 14 00 00 89 7C 24 38 F2 0F 11 89 70 14 00 00 48 C7 44 24 3C 01 00 00 00 0F 10 44 24 38 48 89 54 24 "
+    "48 F2 0F 10 4C 24 48 0F 11 81 78 14 00 00 F2 0F 11 89 88 14 00 00 66 0F 6E 91 78 14 00 00 66 0F 6E 81 7C 14 00 "
+    "00 66 0F 6E 89 80 14 00 00 0F 5B D2";
+inline constexpr const char* autosave_1_15_28 =
+    "48 89 5C 24 10 4C 89 44 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8B EC 48 83 EC 50 49 8B F8 4C "
+    "8B EA 48 8B D9 45 33 FF 4C 89 7D F0 4C 89 7D F8 C7 45 F8 1E 00 00 00 41 8D 57 1F 48 8D 4D F0 E8 ?? ?? ?? ?? 44 "
+    "8B 45 F8 49 FF C0 48 8D 15 ?? ?? ?? ?? 48 8B 4D F0 E8 ?? ?? ?? ?? 90 4C 89 7D E0 4C 89 7D E8 C7 45 E8 1E 00 00 "
+    "00 41 8D 57 1F 48 8D 4D E0 E8 ?? ?? ?? ?? 44 8B 45 E8 49 FF C0 48 8D 15 ?? ?? ?? ?? 48 8B 4D E0 E8 ?? ?? ?? ?? "
+    "90 48 8D 45 F0 48 89 44 24 20 4C 8D 4D E0";
+inline constexpr const char* editor_enter_return_1_15_28 =
+    "E8 ?? ?? ?? ?? 41 89 B6 B0 03 00 00 41 38 B6 AC 15 00 00 75 13 41 39 B7 D0 EE 00 00 77 0A 49 8B CE E8 ?? ?? ?? "
+    "?? EB 3D 49 8B 46 70 4C 8D 88 ?? ?? ?? ?? 4C 8D 80 ?? ?? ?? ?? 49 8D 87 C8 EE 00 00 48 89 44 24 20 49 8B 56 08 "
+    "49 8B 8E 00 14 00 00 E8 ?? ?? ?? ?? 49 8B CE E8 ?? ?? ?? ?? 41 88 B6 AC 15 00 00 4D 8B AE 00 14 00 00";
+inline constexpr int editor_enter_return_size_1_15_28 = 0x18;
+inline constexpr int editor_enter_return_at_1_15_28 = 0x509;
+inline constexpr int editor_enter_return_reset_1_15_28 = 0x59;
 } // namespace build_time::patterns

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1
+
+Updated for Stormworks v1.15.28; every tool works on the new version.
+
 ## 0.6.0
 Centre of Lift marker; Build Outside Bench toggle to build past the workbench; Smart Piping works with swQolSuite.
 

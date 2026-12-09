@@ -3,10 +3,10 @@ namespace logic_focus::patterns {
 // Link pass: is the link's start or end the hovered node? r15 = editor; [r15+disp] at +3 = hovered node (0 if none),
 // the three dwords after the hovered node's voxel.
 inline constexpr const char* link_hover =
-    "4D 8B 87 40 0B 00 00 4D 85 C0 74 20 41 3B 87 48 0B 00 00 75 17 41 3B 8F 4C 0B 00 00 75 0E 41 3B 97 50 0B 00 00 "
-    "75 05 41 B5 01 EB 08 45 32 ED 4D 85 C0 74 20 45 3B 8F 48 0B 00 00 75 17 45 3B 97 4C 0B 00 00 75 0E 45 3B 9F 50 "
-    "0B 00 00 75 05 41 B4 01 EB 03 45 32 E4";
-inline constexpr int link_hover_hovered = 3;
+    "4D 8B 87 ?? ?? 00 00 4D 85 C0 74 20 41 3B 87 ?? ?? 00 00 75 17 41 3B 8F ?? ?? 00 00 75 0E 41 3B 97 ?? ?? 00 00 "
+    "75 05 41 B5 01 EB 08 45 32 ED 4D 85 C0 74 20 45 3B 8F ?? ?? 00 00 75 17 45 3B 97 ?? ?? 00 00 75 0E 45 3B 9F ?? "
+    "?? 00 00 75 05 41 B4 01 EB 03 45 32 E4";
+inline constexpr int link_hover_hovered = 3, link_hover_x = 15, link_hover_y = 24, link_hover_z = 33;
 inline constexpr const char* link_color =
     "8B 56 28 83 FA 08 74 0A F3 0F 10 35 ?? ?? ?? ?? EB 08 F3 0F 10 35 ?? ?? ?? ?? 48 8D 8D AC 01 00 00 E8 ?? ?? ?? ?? "
     "8B 00 4C 8B 6C 24 70 41 0F 10 45 00 0F 11 85 28 02 00 00 F2 41 0F 10 4D 10 F2 0F 11 8D 38 02 00 00 0F 10 45 C0 "
@@ -24,21 +24,21 @@ inline constexpr const char* shader_camera =
     "F2 0F 10 5D 78 F2 0F 10 55 70 F2 0F 10 4D 68 48 8B 46 38 66 0F 5A DB 8B 48 08 66 0F 5A D2 66 0F 5A C9";
 inline constexpr int shader_camera_x = 14, shader_camera_y = 9, shader_camera_z = 4;
 inline constexpr const char* node_size =
-    "83 F8 02 76 2A 83 FA 08 74 25 45 85 E4 74 10 F3 41 0F 10 9F 30 0B 00 00 F3 0F 11 5D 14 EB 1E F3 41 0F 10 9F 34 "
-    "0B 00 00 F3 0F 11 5D 14 EB 0E F3 41 0F 10 87 30 0B 00 00 F3 0F 11 45 14";
+    "83 F8 02 76 2A 83 FA 08 74 25 45 85 E4 74 10 F3 41 0F 10 9F ?? ?? 00 00 F3 0F 11 5D 14 EB 1E F3 41 0F 10 9F ?? "
+    "?? 00 00 F3 0F 11 5D 14 EB 0E F3 41 0F 10 87 ?? ?? 00 00 F3 0F 11 45 14";
 inline constexpr int node_size_a = 20, node_size_b = 36, node_size_c = 52;
 inline constexpr int node_size_radius = 28; // the chosen radius goes to [rbp+disp8]: drawn, and kept for a highlight
 inline constexpr const char* node_small =
-    "80 7C 24 79 00 74 0B F3 41 0F 10 B7 38 0B 00 00 EB 05 F3 0F 10 75 14";
+    "80 7C 24 79 00 74 0B F3 41 0F 10 B7 ?? ?? 00 00 EB 05 F3 0F 10 75 14";
 inline constexpr int node_small_size = 12;
 inline constexpr int node_small_hook = 0, node_small_radius = 22;
 inline constexpr unsigned char node_small_expected[] = {0x80, 0x7C, 0x24, 0x79, 0x00};
 inline constexpr const char* node_hover =
-    "49 8B 87 40 0B 00 00 44 8B 8D 18 01 00 00 44 8B 85 14 01 00 00 8B 95 10 01 00 00 4C 8B 9D E0 00 00 00 48 8B B5 "
-    "F8 00 00 00 48 85 C0 74 36 49 3B C3 75 31 49 39 B7 58 0B 00 00 75 28 41 3B 97 48 0B 00 00 75 1F BF 01 00 00 00 "
-    "45 3B 87 4C 0B 00 00 75 16 45 0F B6 D2 45 3B 8F 50 0B 00 00 44 0F 44 D7 EB 05 BF 01 00 00 00 49 8B 87 60 0B 00 "
-    "00 48 85 C0 74 2F 49 3B C3 75 2A 49 39 B7 78 0B 00 00 75 21 41 3B 97 68 0B 00 00 75 18 45 3B 87 6C 0B 00 00 75 "
-    "0F 45 0F B6 D2 45 3B 8F 70 0B 00 00";
+    "49 8B 87 ?? ?? 00 00 44 8B 8D 18 01 00 00 44 8B 85 14 01 00 00 8B 95 10 01 00 00 4C 8B 9D E0 00 00 00 48 8B B5 "
+    "F8 00 00 00 48 85 C0 74 36 49 3B C3 75 31 49 39 B7 ?? ?? 00 00 75 28 41 3B 97 ?? ?? 00 00 75 1F BF 01 00 00 00 "
+    "45 3B 87 ?? ?? 00 00 75 16 45 0F B6 D2 45 3B 8F ?? ?? 00 00 44 0F 44 D7 EB 05 BF 01 00 00 00 49 8B 87 ?? ?? 00 "
+    "00 48 85 C0 74 2F 49 3B C3 75 2A 49 39 B7 ?? ?? 00 00 75 21 41 3B 97 ?? ?? 00 00 75 18 45 3B 87 ?? ?? 00 00 75 "
+    "0F 45 0F B6 D2 45 3B 8F ?? ?? 00 00";
 inline constexpr int node_hover_length = 160; // node_queue follows right after
 inline constexpr int node_hover_hovered = 3, node_hover_drag = 108;
 inline constexpr int node_hover_x = 23, node_hover_y = 17, node_hover_z = 10, node_hover_node = 30;

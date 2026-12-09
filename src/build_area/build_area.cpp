@@ -4,6 +4,7 @@
 #include "qol_status.h"
 #include "settings_copy/native_patterns.h"
 #include "build_time/native_patterns.h"
+#include "spawn_info/native_patterns.h"
 #include "native_ui_signatures.h"
 #include "preserving_thunk.h"
 #include "game.h"
@@ -28,11 +29,12 @@ namespace build_area {
 namespace {
 using Ptr = uintptr_t;
 
-// Editor fields (displacements inside the patterns, see native_patterns.h).
-constexpr size_t kBenchBlocks = 0xd70; // float x, y, z: workbench size in blocks
-constexpr size_t kOffset = 0xcb8;      // double x, y, z: the vehicle's place on the bench, metres
-constexpr size_t kVehicle = 0x13c8;
-constexpr size_t kBodyParts = 0x3f0, kPartPosition = 0x18;
+// Editor fields, read out of the patterns at install (see native_patterns.h).
+size_t f_bench_blocks = 0; // float x, y, z: workbench size in blocks
+size_t f_offset = 0;      // double x, y, z: the vehicle's place on the bench, metres
+size_t f_vehicle = 0;
+size_t f_body_parts = 0;
+constexpr size_t kPartPosition = 0x18;
 constexpr uint32_t kMaxBodies = 1024, kMaxParts = 400000;
 constexpr const char* kTitle = "BUILD OUTSIDE BENCH";
 constexpr const char* kBody = "Build past the edges of the workbench, up to 254 blocks from the middle in every direction.";
@@ -143,16 +145,17 @@ bool is_column(Ptr object) {
     return true;
 }
 
-Ptr find(const char* name) {
+Ptr find(const char* name) { // the first form that matches (a name can have two)
     for (const auto& p : patterns::all)
-        if (!std::strcmp(p.name, name)) {
-            const Ptr at = native_find_pattern(p.bytes);
-            if (!at) swlog("build outside bench: game code \"%s\" not found (game updated?)", name);
-            return at;
-        }
+        if (!std::strcmp(p.name, name))
+            if (const Ptr at = native_find_pattern(p.bytes)) return at;
+    swlog("build outside bench: game code \"%s\" not found (game updated?)", name);
     return 0;
 }
 Ptr shared(const char* name) {
+    for (const auto& p : esc::patterns::all) // the first form that matches (a name can have two)
+        if (!std::strcmp(p.name, name))
+            if (const Ptr at = native_find_pattern(p.bytes)) return at;
     for (const auto& p : esc::patterns::all)
         if (!std::strcmp(p.name, name)) {
             const Ptr at = native_find_pattern(p.bytes);
@@ -165,15 +168,15 @@ Ptr shared(const char* name) {
 // ---- the editor's limit --------------------------------------------------------------------------
 Size3 read_size(Ptr editor) {
     Size3 s{};
-    rd(editor + kBenchBlocks, s);
+    rd(editor + f_bench_blocks, s);
     return s;
 }
-void write_size(Ptr editor, const Size3& s) { std::memcpy(reinterpret_cast<void*>(editor + kBenchBlocks), &s, sizeof s); }
+void write_size(Ptr editor, const Size3& s) { std::memcpy(reinterpret_cast<void*>(editor + f_bench_blocks), &s, sizeof s); }
 bool is_editor(Ptr editor) { return editor && rd_or<Ptr>(editor) == vt_editor; }
 
 // The vehicle's box in metres; false without a vehicle or bodies.
 bool measure(Ptr editor, double bounds[6]) {
-    const Ptr vehicle = rd_or<Ptr>(editor + kVehicle);
+    const Ptr vehicle = rd_or<Ptr>(editor + f_vehicle);
     std::memset(bounds, 0, 6 * sizeof(double));
     if (!vehicle) return false;
     g.vehicle_bounds(vehicle, bounds);
@@ -191,7 +194,7 @@ int scan_parts(Ptr editor, Ptr vehicle) {
         for (uint32_t b = 0; b < bcount; b++) {
             const Ptr body = *reinterpret_cast<const Ptr*>(bodies + size_t((bhead + b) % bcap) * 8);
             if (!body) continue;
-            const Ptr q = body + kBodyParts;
+            const Ptr q = body + f_body_parts;
             const Ptr parts = *reinterpret_cast<const Ptr*>(q);
             const uint32_t cap = *reinterpret_cast<const uint32_t*>(q + 8), head = *reinterpret_cast<const uint32_t*>(q + 0xc),
                            count = *reinterpret_cast<const uint32_t*>(q + 0x10);
@@ -209,7 +212,7 @@ int scan_parts(Ptr editor, Ptr vehicle) {
     }
 }
 bool parts_outside_bench(Ptr editor) {
-    const Ptr vehicle = rd_or<Ptr>(editor + kVehicle);
+    const Ptr vehicle = rd_or<Ptr>(editor + f_vehicle);
     if (editor != bench_editor || !vehicle || !plausible_bench(bench)) return false;
     const Size3 size = read_size(editor);
     write_size(editor, bench);
@@ -241,9 +244,9 @@ void follow_vehicle(Ptr editor, const char* when) {
 // origin: the same native test with the vehicle's place on the bench taken as zero.
 template <class F> uint64_t in_vehicle_grid(Ptr editor, F test) {
     double offset[3]{};
-    rd(editor + kOffset, offset);
+    rd(editor + f_offset, offset);
     if (offset[0] == 0 && offset[1] == 0 && offset[2] == 0) return 1;
-    auto* at = reinterpret_cast<double*>(editor + kOffset);
+    auto* at = reinterpret_cast<double*>(editor + f_offset);
     const Size3 size = read_size(editor);
     at[0] = at[1] = at[2] = 0;
     write_size(editor, kHard);
@@ -434,6 +437,29 @@ void box_update_hook(Ptr box, Ptr traversal, Ptr context, Ptr extra) {
     original_box_update(box, traversal, context, extra);
 }
 
+// The editor and vehicle fields, out of the patterns: the fit tests must read the same workbench size (x, y, z side by
+// side) and the same place on the bench (3 doubles); the part walk names the vehicle editor enter's rebuild reads.
+bool editor_fields(Ptr fit_component, Ptr fit_voxel, Ptr enter_bounds_done) {
+    namespace sp = spawn_info::patterns;
+    auto at = [](Ptr p, int off) { return size_t(rd_or<uint32_t>(p + off)); };
+    const size_t size = at(fit_component, patterns::kFitSizeX), offset = at(fit_component, patterns::kFitOffsetX);
+    const size_t vehicle = at(enter_bounds_done, patterns::kEnterVehicle);
+    const Ptr walk = native_find_pattern(sp::parts_loop);
+    if (!walk) return false;
+    const size_t parts = at(walk, sp::parts_loop_data);
+    const bool ok = at(fit_component, patterns::kFitSizeY) == size + 4 && at(fit_component, patterns::kFitSizeZ) == size + 8 &&
+        at(fit_component, patterns::kFitOffsetY) == offset + 8 && at(fit_component, patterns::kFitOffsetZ) == offset + 16 &&
+        at(fit_voxel, patterns::kVoxelSizeX) == size && at(fit_voxel, patterns::kVoxelSizeY) == size + 4 &&
+        at(fit_voxel, patterns::kVoxelSizeZ) == size + 8 && at(fit_voxel, patterns::kVoxelOffsetX) == offset &&
+        at(walk, sp::parts_loop_vehicle) == vehicle && at(walk, sp::parts_loop_cap) == parts + 8 &&
+        at(walk, sp::parts_loop_head) == parts + 0xc && at(walk, sp::parts_loop_count) == parts + 0x10;
+    for (size_t v : {size, offset, vehicle, parts})
+        if (v < 8 || v >= 0x10000 || v % 4) return false;
+    if (!ok) return false;
+    f_bench_blocks = size, f_offset = offset, f_vehicle = vehicle, f_body_parts = parts;
+    return true;
+}
+
 template <class F> bool detour(Ptr at, F hook, F& original) {
     return hook_address(at, reinterpret_cast<void*>(hook), reinterpret_cast<void**>(&original));
 }
@@ -453,7 +479,8 @@ bool install() {
     const Ptr enter_bounds_done = find("enter_bounds_done"), outline = find("bench_outline");
     const Ptr camera = find("camera_clamp"), camera_grid = find("camera_grid");
     const Ptr release = find("toggle_release"), box_update = find("box_update");
-    const Ptr load = native_find_pattern(build_time::patterns::editor_load); // Build Time hooks it too (chained)
+    Ptr load = native_find_pattern(build_time::patterns::editor_load_1_15_28); // Build Time hooks it too (chained)
+    if (!load) load = native_find_pattern(build_time::patterns::editor_load);
     const Ptr edit_request = find("edit_request"), bounds_blocks = find("bounds_blocks");
     g.vehicle_bounds = reinterpret_cast<VehicleBounds>(find("vehicle_bounds"));
     g.toggle_button = reinterpret_cast<ToggleButton>(find("toggle_button"));
@@ -487,8 +514,10 @@ bool install() {
     const bool grid_ok = camera_grid == camera + patterns::kCameraGridAt &&
         rd(camera_grid + patterns::kCameraGridScene, scene_disp) && rd(camera_grid + patterns::kCameraGridSize, size_disp) &&
         scene_disp > 0 && scene_disp < 0x100000 && size_disp > 0 && size_disp < 0x1000;
-    if (!release_ok || !update_ok || !resize_ok || !grid_ok) {
-        swlog("build outside bench: slots %d %d %d, camera read %d", release_ok, update_ok, resize_ok, grid_ok);
+    const bool fields_ok = editor_fields(fit_component, fit_voxel, enter_bounds_done);
+    if (!release_ok || !update_ok || !resize_ok || !grid_ok || !fields_ok) {
+        swlog("build outside bench: slots %d %d %d, camera read %d, editor fields %d", release_ok, update_ok, resize_ok,
+              grid_ok, fields_ok);
         qol::status(qol::build_area, "unavailable: the game's editor code differs from the supported version");
         return false;
     }

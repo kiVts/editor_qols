@@ -1199,6 +1199,9 @@ Ptr find(const char* name, const char* pattern) {
     return at;
 }
 Ptr shared(const char* name) {
+    for (const auto& p : esc::patterns::all) // the first form that matches (a name can have two)
+        if (!std::strcmp(p.name, name))
+            if (const Ptr at = native_find_pattern(p.bytes)) return at;
     for (const auto& p : esc::patterns::all)
         if (!std::strcmp(p.name, name)) return find(name, p.bytes);
     return 0;
@@ -1249,7 +1252,8 @@ bool install() {
     g.row_ctor = reinterpret_cast<RowCtor>(find("text_icon_ctor", bt::text_icon_ctor));
     g.row_text = reinterpret_cast<RowText>(find("text_icon_set", bt::text_icon_set));
     const Ptr relayout = find("grid_relayout", sf::grid_relayout);
-    const Ptr save_fill = find("save_fill", sf::save_fill);
+    Ptr save_fill = native_find_pattern(sf::save_fill_1_15_28);
+    if (!save_fill) save_fill = find("save_fill", sf::save_fill);
     g.dropdown_fill = reinterpret_cast<DropdownFill>(find("dropdown_fill", sf::dropdown_fill));
     g.dropdown_select = reinterpret_cast<DropdownSelect>(find("dropdown_select", sf::dropdown_select));
     g.group_remove = reinterpret_cast<RingRemove>(find("group_remove", sf::group_remove));

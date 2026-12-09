@@ -47,6 +47,7 @@ Add add_native{};
 Lookup lookup_native{}, vehicle_lookup_native{};
 Refresh refresh_native{};
 bool active = false, faulted = false;
+const native::Layout* L = nullptr; // this build's editor / body / world fields
 int bypass_key = VK_LMENU;
 struct Placement { Ptr editor = 0; };
 thread_local Placement* placement = nullptr;
@@ -126,7 +127,7 @@ bool load_catalog(Ptr editor) {
     Ptr world = at<Ptr>(editor, 0x70);
     if (catalog_world == world) return !definitions.empty();
     catalog_world = 0; definitions.clear();
-    const auto& ring = at<Ring>(world + 0xbb670, 0xf8);
+    const auto& ring = at<Ring>(world + L->definitions, 0xf8);
     if (ring.count > 16384) return false;
     std::vector<Definition> loaded;
     for (uint32_t i = 0; i < ring.count; ++i) {
@@ -237,12 +238,20 @@ struct Action {
 std::map<Ptr, std::shared_ptr<Action>> actions;
 
 Ptr find_body(Ptr editor, uint32_t id) {
-    const auto& ring = at<Ring>(at<Ptr>(editor, 0x13c8));
+    const auto& ring = at<Ring>(at<Ptr>(editor, L->vehicle));
     for (uint32_t i = 0; i < ring.count; ++i) {
         Ptr body = at<Ptr>(element(ring, i));
-        if (at<uint32_t>(body, 0x147c) == id) return body;
+        if (at<uint32_t>(body, L->body_id) == id) return body;
     }
     return 0;
+}
+// The placement support check refuses a body that isn't one of the edited vehicle's (Stormworks v1.15.28 and later):
+// a placement is never made supported on one.
+bool vehicle_body(Ptr editor, Ptr body) {
+    const auto& ring = at<Ring>(at<Ptr>(editor, L->vehicle));
+    for (uint32_t i = 0; i < ring.count; ++i)
+        if (at<Ptr>(element(ring, i)) == body) return true;
+    return false;
 }
 bool restore(Ptr editor, const Snapshot& target) {
     auto p = target.position();
@@ -251,7 +260,7 @@ bool restore(Ptr editor, const Snapshot& target) {
     Ptr current = occupant({body, p.x, p.y, p.z});
     if (current && !part(current)) return false;
     const int32_t xyz[]{p.x,p.y,p.z};
-    if (current && vehicle_lookup_native(at<Ptr>(editor, 0x13c8), xyz) != current) return false;
+    if (current && vehicle_lookup_native(at<Ptr>(editor, L->vehicle), xyz) != current) return false;
     Temporary removal, insertion;
     // Clone into the game's allocator: removal updates its connection list.
     target.clone(removal); target.clone(insertion);
@@ -291,7 +300,7 @@ bool repair_placed(const Action& action, bool present) {
     return placed_state(action,present);
 }
 void refresh(Ptr editor) {
-    refresh_native(at<Ptr>(editor,0x13c8),at<Ptr>(editor,8),at<uint8_t>(at<Ptr>(editor,0xe38)));
+    refresh_native(at<Ptr>(editor,L->vehicle),at<Ptr>(editor,8),at<uint8_t>(at<Ptr>(editor,L->refresh_flag)));
 }
 bool write(Action& action, bool before) {
     size_t attempted = 0;
@@ -318,14 +327,14 @@ uint64_t attach_hook(Ptr editor, Ptr definition, Ptr extra, Position* position, 
     if ((native & 0xff) || !active || faulted || replaying || bypass() || !position) return native;
     try {
         if (!load_catalog(editor)) return native;
-        Rotation r = at<Rotation>(editor,0x14a0);
+        Rotation r = at<Rotation>(editor,L->rotation);
         if (mirrored) {
-            int axis = at<int32_t>(editor,0xe80)-1;
+            int axis = at<int32_t>(editor,L->symmetry_axis)-1;
             if (axis < 0 || axis >= 3) return native;
             for (int column = 0; column < 3; ++column) r[size_t(column*3+axis)] *= -1;
         }
         auto v = variant(definition,r);
-        if (!v || !position->body) return native;
+        if (!v || !position->body || !vehicle_body(editor,position->body)) return native;
         Part preview{{position->body,position->x,position->y,position->z},1,*v};
         auto planned = make_plan(std::span<const Part>(&preview,1));
         return planned.valid && !planned.replacements.empty() ? (native | 1) : native;
@@ -369,7 +378,7 @@ void append_hook(Ptr history, Ptr a, Ptr b, Ring* snapshots, Ptr editor) {
         if (at<uint32_t>(undo,0x88) != 2 || at<uint32_t>(redo,0x88) != 2 ||
             at<Ptr>(undo,0xd8) != editor || at<Ptr>(redo,0xd8) != editor) { skip("unexpected history record"); return; }
         auto action = std::make_shared<Action>();
-        action->editor = editor; action->document = at<Ptr>(editor,0x13c8);
+        action->editor = editor; action->document = at<Ptr>(editor,L->vehicle);
         for (auto& created : placed) action->placed.push_back(capture(editor,created.identity));
         for (auto& replacement : planned.replacements)
             action->changes.push_back({capture(editor,replacement.before.identity),prepare(editor,replacement)});
@@ -394,7 +403,7 @@ void dispatch_hook(Ptr record, uint8_t undo, Ptr a, Ptr b, Ptr c, Ptr d, Ptr pai
     uint32_t& cursor = at<uint32_t>(action->editor,0x388);
     const uint32_t entered = cursor;
     auto reject = [&] { cursor = undo ? entered+1 : entered-1; };
-    if (faulted || action->document != at<Ptr>(action->editor,0x13c8) || (bool(undo) != action->applied)) {
+    if (faulted || action->document != at<Ptr>(action->editor,L->vehicle) || (bool(undo) != action->applied)) {
         reject(); fail("pipe history no longer matches the editor"); return;
     }
     Scope guard(replaying);
@@ -463,7 +472,8 @@ bool verify(const native::Signature& signature) {
 bool install_native() {
     const native::Build* build = nullptr;
     for (auto& candidate : native::builds) if (candidate.build == game_build()) build = &candidate;
-    if (!build) { qol::status(qol::pipes, "unavailable: game build has no verified pipe editor bindings"); return false; }
+    for (auto& layout : native::layouts) if (build && layout.build == build->build) L = &layout;
+    if (!build || !L) { qol::status(qol::pipes, "unavailable: game build has no verified pipe editor bindings"); return false; }
     for (auto* item = build->begin; item != build->end; ++item) if (!verify(*item)) { qol::status(qol::pipes, "unavailable: native pipe editor code differs"); return false; }
     active_build = build;
     capture_native = reinterpret_cast<Capture>(binding("capture"));

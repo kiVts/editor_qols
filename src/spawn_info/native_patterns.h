@@ -23,19 +23,26 @@ inline constexpr const char* door_dynamic =
     "FF 52 60 48 85 C0 0F 84 ?? ?? ?? ?? 48 8B 43 58 83 B8 08 0E 00 00 05 0F 85 ?? ?? ?? ?? "
     "F6 80 B8 02 00 00 40 0F 86 ?? ?? ?? ?? 48 8B 03 48 8B CB FF 50 60";
 inline constexpr const char* body_gravity =
-    "8B 46 0C 41 03 C1 33 D2 F7 76 08 F3 41 0F 59 D3 48 8B 06 48 8B 0C D0 F3 0F 11 91 30 07 00 00";
+    "F3 0F 10 92 ?? ?? 00 00 0F 28 C2 F3 41 0F 59 C0 41 0F 28 C8 F3 0F 59 CB F3 0F 5F C8 41 0F 2F C9 76 06 F3 0F 5E "
+    "D1 EB 04 41 0F 28 D2 F3 0F 11 8A ?? ?? 00 00 8B 46 0C 41 03 C1 33 D2 F7 76 08 F3 41 0F 59 D3 48 8B 06 48 8B 0C "
+    "D0 F3 0F 11 91 ?? ?? 00 00 8B 46 0C 41 03 C1 33 D2 F7 76 08 48 8B 06 48 8B 0C D0 F3 0F 10 81 ?? ?? 00 00 F3 0F "
+    "58 83 ?? ?? 00 00 F3 0F 11 83 ?? ?? 00 00";
+inline constexpr int body_mass_read = 4, body_mass_write = 48, body_gravity_write = 79, body_mass_again = 105,
+                     vehicle_mass_add = 113, vehicle_mass_store = 121;
 inline constexpr const char* mass_site =
-    "49 8B 85 C8 13 00 00 F3 0F 10 B0 98 02 00 00 4C 89 75 CF 4C 89 75 D7 48 8D 4D CF E8 ?? ?? ?? ?? "
+    "49 8B 85 ?? ?? 00 00 F3 0F 10 B0 ?? ?? 00 00 4C 89 75 CF 4C 89 75 D7 48 8D 4D CF E8 ?? ?? ?? ?? "
     "C7 45 87 1C 00 00 00 4C 8D 05 ?? ?? ?? ?? 0F 28 CE 48 8D 4D CF E8 ?? ?? ?? ?? 90 4C 89 75 DF";
-inline constexpr int mass_hook_offset = 58;
+inline constexpr int mass_hook_offset = 58, mass_site_vehicle = 3, mass_site_empty = 11;
 inline constexpr const char* cost_site =
     "41 8B 9D B0 03 00 00 33 FF 48 89 7D EF 48 89 7D F7 48 8D 4D EF E8 ?? ?? ?? ?? 41 0F BA EE 09 44 89 75 87 "
     "4C 8D 05 ?? ?? ?? ?? 8B D3 48 8D 4D EF E8 ?? ?? ?? ?? 90 48 89 7D 9F";
 inline constexpr int cost_hook_offset = 53;
 inline constexpr const char* parts_loop =
-    "4C 8B A9 C8 13 00 00 45 33 F6 41 8B 45 10 89 45 8F 44 3B F0 74 5E 41 8B 45 0C 41 03 C6 33 D2 41 F7 75 08 "
-    "49 8B 45 00 48 8B 3C D0 33 DB 8B B7 00 04 00 00 0F 1F 80 00 00 00 00 3B DE 74 2E 8B 87 FC 03 00 00 03 C3 "
-    "33 D2 F7 B7 F8 03 00 00 48 8B 87 F0 03 00 00 48 8B 0C D0 48 8B 01 4D 8B C7 49 8B D4 FF 90 50 02 00 00";
+    "4C 8B A9 ?? ?? 00 00 45 33 F6 41 8B 45 10 89 45 8F 44 3B F0 74 5E 41 8B 45 0C 41 03 C6 33 D2 41 F7 75 08 "
+    "49 8B 45 00 48 8B 3C D0 33 DB 8B B7 ?? ?? 00 00 0F 1F 80 00 00 00 00 3B DE 74 2E 8B 87 ?? ?? 00 00 03 C3 "
+    "33 D2 F7 B7 ?? ?? 00 00 48 8B 87 ?? ?? 00 00 48 8B 0C D0 48 8B 01 4D 8B C7 49 8B D4 FF 90 50 02 00 00";
+inline constexpr int parts_loop_vehicle = 3, parts_loop_count = 47, parts_loop_head = 64, parts_loop_cap = 74,
+                     parts_loop_data = 81;
 inline constexpr const char* settings =
     "E8 ?? ?? ?? ?? F3 44 0F 10 A8 C8 00 00 00 E8 ?? ?? ?? ?? F3 44 0F 10 B8 A4 00 00 00 E8 ?? ?? ?? ?? "
     "F3 44 0F 10 80 A8 00 00 00 E8 ?? ?? ?? ?? F3 0F 10 B8 AC 00 00 00 E8 ?? ?? ?? ?? F3 0F 10 B0 B0 00 00 00 "
@@ -48,6 +55,24 @@ inline constexpr const char* formula =
     "41 0F 28 CD F3 0F 59 88 D0 00 00 00 F3 0F 5A C6 F3 0F 5A D1 F2 41 0F 59 D2 F2 0F 59 D0 0F 5A C7 "
     "F2 41 0F 59 D6 F2 41 0F 59 C2 F2 41 0F 5E D0 F2 41 0F 59 C1 F2 41 0F 59 C6 F2 41 0F 5E C0 F2 0F 58 D0 "
     "66 0F 5A E2 44 0F 2F DC 0F 86 ?? ?? ?? ?? 8B 86 54 08 00 00 48 8D BE B8 0A 00 00 8B 4F 10 F3 0F 58 E4";
+// The two hull task windows above as Stormworks v1.15.28 builds them: the same settings and the same formula (the
+// divisor finished with its pow term, the gravity sign flip and the liquid read included), other registers and the
+// compartment record's contents further on. Tried first; the forms above are for earlier builds.
+inline constexpr const char* settings_1_15_28 =
+    "E8 ?? ?? ?? ?? F3 44 0F 10 B8 C8 00 00 00 E8 ?? ?? ?? ?? F3 44 0F 10 98 A4 00 00 00 E8 ?? ?? ?? ?? F3 44 0F 10 "
+    "80 A8 00 00 00 E8 ?? ?? ?? ?? F3 0F 10 B8 AC 00 00 00 E8 ?? ?? ?? ?? F3 0F 10 B0 B0 00 00 00 E8 ?? ?? ?? ?? F3 "
+    "0F 10 86 48 09 00 00 45 0F 57 ED F3 44 0F 10 25 ?? ?? ?? ?? F3 0F 5C C7 F3 0F 5E C6 41 0F 2F C5 77 05 0F 57 C0 "
+    "EB 0A 44 0F 2F E0 77 04 41 0F 28 C4 F3 0F 10 88 B4 00 00 00 48 89 9C 24 60 03 00 00 4C 89 A4 24 50 03 00 00 44 "
+    "0F 29 8C 24 F0 02 00 00 44 0F 29 94 24 E0 02 00 00 E8 ?? ?? ?? ?? F3 44 0F 10 35 ?? ?? ?? ?? 45 33 DB 0F 57 F6 "
+    "F3 41 0F 59 C0 F2 0F 11 75 F8 45 8D 7B 20 F3 44 0F 58 D8";
+inline constexpr const char* formula_1_15_28 =
+    "F3 0F 10 86 4C 09 00 00 41 03 C6 F7 B6 50 08 00 00 48 8B 86 48 08 00 00 41 0F 57 C0 F3 44 0F 5A D0 48 8B 0C D0 "
+    "48 83 C1 44 E8 ?? ?? ?? ?? 45 0F 57 C9 F3 44 0F 5A C8 E8 ?? ?? ?? ?? F3 0F 10 B8 CC 00 00 00 45 0F 57 C0 8B 86 "
+    "54 08 00 00 F3 45 0F 5A C3 33 D2 41 03 C6 F7 B6 50 08 00 00 48 8B 86 48 08 00 00 4C 8B 14 D0 49 8D 4A 44 E8 ?? "
+    "?? ?? ?? F3 41 0F 10 52 4C 0F 28 F0 F3 0F 5E 15 ?? ?? ?? ?? F3 0F 5C F2 E8 ?? ?? ?? ?? 0F 57 D2 F3 41 0F 59 FF "
+    "0F 57 C0 F3 41 0F 5F F5 41 0F 28 CF F3 0F 59 88 D0 00 00 00 F3 0F 5A C6 F3 0F 5A D1 F2 41 0F 59 D2 F2 0F 59 D0 "
+    "0F 5A C7 F2 41 0F 59 D6 F2 41 0F 59 C2 F2 41 0F 5E D0 F2 41 0F 59 C1 F2 41 0F 59 C6 F2 41 0F 5E C0 F2 0F 58 D0 "
+    "66 0F 5A E2 44 0F 2F EC 0F 86 ?? ?? ?? ?? 8B 86 54 08 00 00 48 8D 9E B8 0A 00 00 8B 4B 10 F3 0F 58 E4";
 inline constexpr const char* part_transform =
     "41 0F AF 4D 48 41 8B F0 41 0F AF 75 3C 41 8B C0 45 0F AF 75 34 45 33 FF 41 0F AF 45 40 45 0F AF 45 44 03 F1 "
     "41 8B CA 45 0F AF 55 38 41 0F AF 4D 30 44 03 F0 41 8B C1 45 0F AF 4D 50 41 0F AF 45 4C 03 F1 41 03 75 18 "

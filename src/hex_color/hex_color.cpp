@@ -37,8 +37,8 @@ constexpr size_t kParent = 0x20, kChildren = 0x30; // UI element parent, composi
 constexpr size_t kContextFocus = 0x190;   // UI context: element with keyboard focus (as settings_copy and the core)
 constexpr size_t kSliderMin = 0x68, kSliderMax = 0x6c; // spelled out in the slider_get signature
 constexpr size_t kEditSize = 0x80;        // edit box object, as the core allocates it
-constexpr size_t kEditContent = 0x78, kContentText = 0xb8; // spelled out in the edit_get signature
-constexpr size_t kContentLimit = 0xcc;    // typed-character limit, as the core sets it
+constexpr size_t kEditContent = 0x78;     // spelled out in the edit_get signature
+size_t content_text = 0, content_limit = 0; // the value string and the typed-character limit, read from the code
 constexpr uint32_t kLimit = 16;           // room for a pasted colour on top of the one shown
 constexpr const char* kDigits = "0123456789abcdefABCDEF";
 // The heading row is 0.7 wide, "CUSTOM COLORS" ends at about 0.29, a rule runs under it at -0.073.
@@ -136,7 +136,7 @@ GameString* game_string(const std::string& text) {
 bool read_text(std::string& out) {
     const Ptr content = rd_or<Ptr>(s.box + kEditContent);
     GameString t{};
-    if (!content || !rd(content + kContentText, t)) return false;
+    if (!content || !rd(content + content_text, t)) return false;
     if (!t.len) { out.clear(); return true; }
     if (!t.data || t.len > 4096 || t.len >= t.cap) return false;
     out.resize(t.len);
@@ -165,7 +165,7 @@ Ptr make_box(Ptr column, Ptr context) {
     g.attach(column, context, box);
     if (GameString* allowed = game_string(kDigits)) g.edit_filter(box, allowed);
     const Ptr content = rd_or<Ptr>(box + kEditContent);
-    write_raw(content + kContentLimit, &kLimit, sizeof kLimit);
+    write_raw(content + content_limit, &kLimit, sizeof kLimit);
     return box;
 }
 
@@ -214,7 +214,7 @@ void update_hook(Ptr panel, Ptr traversal, Ptr context) {
 
 // ---- install -------------------------------------------------------------------------------------------------------
 // Another mod may have put a 5-byte jump on a function's entry: then the rest of it has to match.
-Ptr find_function(const char* name, const char* pattern) {
+Ptr find_quiet(const char* pattern) {
     if (const Ptr at = native_find_pattern(pattern)) return at;
     std::string rest(pattern);
     size_t cut = 0;
@@ -223,8 +223,12 @@ Ptr find_function(const char* name, const char* pattern) {
         rest = "?? ?? ?? ?? ??" + rest.substr(cut);
         if (const Ptr at = native_find_pattern(rest.c_str()); at && rd_or<uint8_t>(at) == 0xE9) return at;
     }
-    swlog("hex colour: game code \"%s\" not found (game updated?)", name);
     return 0;
+}
+Ptr find_function(const char* name, const char* pattern) {
+    const Ptr at = find_quiet(pattern);
+    if (!at) swlog("hex colour: game code \"%s\" not found (game updated?)", name);
+    return at;
 }
 template <class T, size_t N> Ptr signature(const T (&table)[N], const char* name) {
     for (const auto& entry : table)
@@ -232,10 +236,44 @@ template <class T, size_t N> Ptr signature(const T (&table)[N], const char* name
     return 0;
 }
 Ptr shared(const char* name) {
+    for (const auto& p : esc::patterns::all) // the first form that matches (a name can have two)
+        if (!std::strcmp(p.name, name))
+            if (const Ptr at = native_find_pattern(p.bytes)) return at;
     for (const auto& p : esc::patterns::all)
-        if (!std::strcmp(p.name, name)) return find_function(name, p.bytes);
+        if (!std::strcmp(p.name, name))
+            if (const Ptr at = find_function(name, p.bytes)) return at;
     return 0;
 }
+// The edit box functions: every one of a family (the original, else Stormworks v1.15.28's) and the content's value
+// string and limit from that family's edit_get (mov r64, [content + text]) and edit_insert (cmp r32, [content + limit]).
+struct EditFamily { const NativeControlSignature* begin; const NativeControlSignature* end; uint32_t text_load, limit_compare; };
+template <size_t N> EditFamily family(const NativeControlSignature (&t)[N], uint32_t text, uint32_t limit) {
+    return {t, t + N, text, limit};
+}
+bool edit_functions() {
+    for (const EditFamily& f : {family(kNativeControlSignatures, kEditTextLoad, kEditLimitCompare),
+                                family(kNativeControlEdit1528, kEdit1528TextLoad, kEdit1528LimitCompare)}) {
+        auto find = [&](const char* name) -> Ptr {
+            for (auto* e = f.begin; e != f.end; ++e)
+                if (!std::strcmp(e->name, name)) return find_quiet(e->pattern);
+            return 0;
+        };
+        const Ptr ctor = find("edit_ctor"), set = find("edit_set"), filter = find("edit_filter"), get = find("edit_get"),
+                  insert = find("edit_insert");
+        if (!ctor || !set || !filter || !get || !insert)
+            continue;
+        const uint32_t text = rd_or<uint32_t>(get + f.text_load), limit = rd_or<uint32_t>(insert + f.limit_compare);
+        if (text < 0x80 || text >= 0x400 || limit != text + 0x14) continue; // {data, length, capacity}, then the limit
+        g.edit_ctor = reinterpret_cast<EditCtor>(ctor);
+        g.edit_set = reinterpret_cast<EditSet>(set);
+        g.edit_filter = reinterpret_cast<EditFilter>(filter);
+        content_text = text, content_limit = limit;
+        return true;
+    }
+    swlog("hex colour: game code \"edit box\" not found (game updated?)");
+    return false;
+}
+
 Ptr call_target(Ptr call) {
     int32_t rel = 0;
     return rd_or<uint8_t>(call) == 0xE8 && rd(call + 1, rel) ? call + 5 + Ptr(intptr_t(rel)) : 0;
@@ -256,15 +294,13 @@ bool install() {
     const Ptr get = signature(kNativeControlSignatures, "slider_get");
     const Ptr table = native_find_vtable("paint_slider_toolshelf");
     g.slider_set = reinterpret_cast<SliderSet>(signature(kNativeControlSignatures, "slider_set"));
-    g.edit_ctor = reinterpret_cast<EditCtor>(signature(kNativeControlSignatures, "edit_ctor"));
-    g.edit_set = reinterpret_cast<EditSet>(signature(kNativeControlSignatures, "edit_set"));
-    g.edit_filter = reinterpret_cast<EditFilter>(signature(kNativeControlSignatures, "edit_filter"));
+    const bool edit = edit_functions();
     g.attach = reinterpret_cast<Attach>(signature(kNativeUiSignatures, "attach"));
     g.game_new = reinterpret_cast<GameNew>(shared("game_new"));
     g.reserve = reinterpret_cast<Reserve>(shared("string_reserve"));
     g.slider_vtable = native_find_vtable("c_ui_element_slider");
     g.column_vtable = native_find_vtable("c_ui_element_composite_ext");
-    bool ok = update && reads && get && table && signature(kNativeControlSignatures, "edit_get") && g.slider_set &&
+    bool ok = update && reads && get && table && edit && g.slider_set &&
               g.edit_ctor && g.edit_set && g.edit_filter && g.attach && g.game_new && g.reserve && g.slider_vtable &&
               g.column_vtable && rd_or<Ptr>(table + p::panel_update_slot * 8) == update;
     for (int i = 0; ok && i < 3; ++i) {

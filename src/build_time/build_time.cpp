@@ -517,7 +517,15 @@ Ptr find(const char* name, const char* pattern) {
     if (!at) swlog("build time: game code \"%s\" not found (game updated?)", name);
     return at;
 }
+// A function in its Stormworks v1.15.28 form, else in the form of the earlier builds.
+Ptr find_either(const char* name, const char* current, const char* earlier) {
+    if (const Ptr at = native_find_pattern(current)) return at;
+    return find(name, earlier);
+}
 Ptr shared(const char* name) {
+    for (const auto& p : esc::patterns::all) // the first form that matches (a name can have two)
+        if (!std::strcmp(p.name, name))
+            if (const Ptr at = native_find_pattern(p.bytes)) return at;
     for (const auto& p : esc::patterns::all)
         if (!std::strcmp(p.name, name)) return find(name, p.bytes);
     return 0;
@@ -547,12 +555,16 @@ template <class F> bool detour(Ptr at, F hook, F& original) {
 bool install_return(Ptr reset) {
     const Ptr table = native_find_vtable("c_game_state_vehicle_editor");
     const Ptr enter = table ? rd_or<Ptr>(table + 3 * 8) : 0;
-    const Ptr window = find("editor_enter_return", patterns::editor_enter_return);
-    const Ptr call = window + patterns::editor_enter_return_reset;
+    Ptr window = native_find_pattern(patterns::editor_enter_return_1_15_28);
+    const bool current = window != 0;
+    if (!current) window = find("editor_enter_return", patterns::editor_enter_return);
+    const Ptr call = window + (current ? patterns::editor_enter_return_reset_1_15_28 : patterns::editor_enter_return_reset);
+    const Ptr at = current ? patterns::editor_enter_return_at_1_15_28 : patterns::editor_enter_return_at;
+    const Ptr size_field = current ? patterns::editor_enter_return_size_1_15_28 : patterns::editor_enter_return_size;
     int32_t rel = 0, size_at = 0;
-    if (!in_image(enter) || !window || window != enter + patterns::editor_enter_return_at || rd_or<uint8_t>(call) != 0xE8 ||
+    if (!in_image(enter) || !window || window != enter + at || rd_or<uint8_t>(call) != 0xE8 ||
         !rd(call + 1, rel) || call + 5 + Ptr(intptr_t(rel)) != reset ||
-        !rd(window + patterns::editor_enter_return_size, size_at) || size_at < 8 || size_at > 0x100000) {
+        !rd(window + size_field, size_at) || size_at < 8 || size_at > 0x100000) {
         swlog("build time: vehicles taken back to the workbench start from zero (editor enter differs)");
         return false;
     }
@@ -606,9 +618,12 @@ bool install() {
     g.row_text = reinterpret_cast<RowText>(find("text_icon_set", patterns::text_icon_set));
     const Ptr rows = find("thumb_rows", patterns::thumb_rows), picture = find("thumb_image", patterns::thumb_image);
     const Ptr grid_add = find("grid_add", patterns::grid_add), card_date = find("thumb_date", patterns::thumb_date);
-    const Ptr load = find("editor_load", patterns::editor_load), save = find("editor_save", patterns::editor_save);
-    const Ptr selection = find("save_selection", patterns::save_selection);
-    const Ptr reset = find("editor_reset", patterns::editor_reset), autosave = find("autosave", patterns::autosave);
+    namespace p = patterns;
+    const Ptr load = find_either("editor_load", p::editor_load_1_15_28, p::editor_load);
+    const Ptr save = find_either("editor_save", p::editor_save_1_15_28, p::editor_save);
+    const Ptr selection = find_either("save_selection", p::save_selection_1_15_28, p::save_selection);
+    const Ptr reset = find_either("editor_reset", p::editor_reset_1_15_28, p::editor_reset);
+    const Ptr autosave = find_either("autosave", p::autosave_1_15_28, p::autosave);
     row_vtable = native_find_vtable("c_ui_element_text_icon");
     picture_vtable = native_find_vtable("c_ui_element_image");
     save_menu_vtable = native_find_vtable("c_ui_vehicle_editor_save_vehicle_view");

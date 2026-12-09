@@ -47,7 +47,8 @@ bool displacement(Ptr at, int32_t& out)
 
 bool install()
 {
-    const Ptr autosave = native_find_pattern(build_time::patterns::autosave);
+    Ptr autosave = native_find_pattern(build_time::patterns::autosave_1_15_28);
+    if (!autosave) autosave = native_find_pattern(build_time::patterns::autosave);
     const Ptr before = native_find_pattern(kBefore), after = native_find_pattern(kAfter);
     uintptr_t b0 = 0, b1 = 0, a0 = 0, a1 = 0;
     int32_t db = 0, da = 0;
