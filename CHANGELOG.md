@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.3
+
+Updated for Stormworks v1.15.32; Smart Piping works on the hotfix.
+
+## 0.6.2
+
+Updated for Stormworks v1.15.29; Smart Piping stays on through unrelated game updates.
+
 ## 0.6.1
 
 Updated for Stormworks v1.15.28; every tool works on the new version.
