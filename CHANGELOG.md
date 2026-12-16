@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4
+
+Updated for Stormworks v1.15.33; Smart Piping keeps working through updates that only move code.
+
 ## 0.6.3
 
 Updated for Stormworks v1.15.32; Smart Piping works on the hotfix.
