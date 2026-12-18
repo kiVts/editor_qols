@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0
+
+Editor chat, part search, view box, sort button, drag glitch warning; Text Fields included.
+
 ## 0.6.4
 
 Updated for Stormworks v1.15.33; Smart Piping keeps working through updates that only move code.
