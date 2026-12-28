@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+Chat mute button and line breaks; drag glitch blocks flash red; menu fixes.
+
 ## 0.7.0
 
 Editor chat, part search, view box, sort button, drag glitch warning; Text Fields included.
