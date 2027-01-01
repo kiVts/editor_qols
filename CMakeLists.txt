@@ -24,6 +24,30 @@ swml_add_mod(editor_qol SOURCES
   src/centre_of_lift/centre_of_lift.cpp
   src/build_area/build_area.cpp
   src/tooltip_fit/tooltip_fit.cpp
+  src/native_edit/native_edit.cpp
+  src/text_fields/text_fields.cpp
+  src/editor_chat/editor_chat.cpp
+  src/column/editor_column.cpp
+  src/xray/xray.cpp
+  src/xray/spans.cpp
+  src/xray/draw.cpp
+  src/part_search/part_search.cpp
+  src/part_search/matcher.cpp
+  src/part_search/panel.cpp
+  src/view_box/view_box.cpp
+  src/logic_search/logic_search.cpp
+  src/logic_search/mc_editor.cpp
+  src/logic_search/fade.cpp
+  src/logic_search/card.cpp
+  src/hotbars/hotbars.cpp
+  src/color_pages/color_pages.cpp
+  src/keys/editor_keys.cpp
+  src/own_file/own_file.cpp
+  src/link_tracer/setup.cpp
+  src/link_tracer/hook_mc_select.cpp
+  src/link_tracer/xml_lite.cpp
+  src/link_tracer/tracer.cpp
+  src/link_tracer/definition_files.cpp
 )
 target_include_directories(editor_qol PRIVATE src)
 target_link_libraries(editor_qol PRIVATE windowscodecs ole32) # Save Folders' folder pictures (WIC)

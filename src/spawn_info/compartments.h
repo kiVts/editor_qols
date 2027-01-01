@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace spawn_info::hull {
@@ -256,30 +257,32 @@ inline void scan(Compartment& c, size_t limit=8000000) {
         }
     }
 }
-inline Compartment compartment(const Geometry& g, const Masks& masks, Vec pos, int code,
-                               const Masks& pipes={},size_t limit=1000000) {
-    Compartment c;
-    Masks seen;
+// The game's face walk: from one face, across the faces that share its edges (and through pipes), as far as they
+// connect. Every face reached is marked in `seen` and passed to visit; `closed` turns false at an edge with no face
+// on the other side. False when `work` passed the limit.
+template<class Visit>
+inline bool walk_faces(const Geometry& g,const Masks& masks,Vec pos,int code,const Masks& pipes,Masks& seen,
+                       size_t& work,size_t limit,bool& closed,Visit&& visit) {
     struct Face { Vec pos; int code; };
     std::vector<Face> todo;
     auto push=[&](Vec v,int n) {
-        if (seen[v]&(1ull<<n)) return;
-        seen[v]|=1ull<<n;
+        uint64_t& s=seen[v];
+        if (s&(1ull<<n)) return;
+        s|=1ull<<n;
         todo.push_back({v,n});
     };
     push(pos,code);
-    size_t work=0;
     while (!todo.empty()) {
         const Face f=todo.back(); todo.pop_back();
-        if (++work>limit) { c.complete=false; return c; }
-        put(c.own,f.pos,f.code);
+        if (++work>limit) return false;
+        visit(f.pos,f.code);
         if(f.code<30 && !pipes.empty()) {
             constexpr Vec pipe_dirs[]={{-1,0,0},{0,-1,0},{0,0,-1},{1,0,0},{0,1,0},{0,0,1}};
             struct PipeStep { Vec pos,travel; bool first; };
             std::vector<PipeStep> queue={{f.pos+axes[f.code%6],axes[f.code%6],true}};
             Masks visited;
             for(size_t index=0;index<queue.size();++index) {
-                if(++work>limit) { c.complete=false; return c; }
+                if(++work>limit) return false;
                 const PipeStep s=queue[index];
                 int entry=0;
                 for(int d=0;d<6;++d) if(s.travel==scaled(pipe_dirs[d],-1)) entry=d;
@@ -308,8 +311,18 @@ inline Compartment compartment(const Geometry& g, const Masks& masks, Vec pos, i
                     push(v,n.code); found=true; break;
                 }
             }
-            if (!found) c.complete=false;
+            if (!found) closed=false;
         }
+    }
+    return true;
+}
+inline Compartment compartment(const Geometry& g, const Masks& masks, Vec pos, int code,
+                               const Masks& pipes={},size_t limit=1000000) {
+    Compartment c;
+    Masks seen;
+    size_t work=0;
+    if(!walk_faces(g,masks,pos,code,pipes,seen,work,limit,c.complete,[&](Vec v,int n) { put(c.own,v,n); })) {
+        c.complete=false; return c;
     }
     int64_t signed_volume=0;
     auto triple=[](Vec a,Vec b,Vec d) -> int64_t {
@@ -330,6 +343,168 @@ inline Compartment compartment(const Geometry& g, const Masks& masks, Vec pos, i
     c.enclosed=signed_volume>0;
     if(c.enclosed) scan(c);
     return c;
+}
+inline bool seed_code(int c) {
+    switch (c) {
+    case 5: case 0xb: case 0x11: case 0x17: case 0x1d: case 0x1e: case 0x22: case 0x23: case 0x26: case 0x2a:
+    case 0x2b: case 0x30: case 0x31: case 0x34: case 0x35: case 0x36: case 0x37: return true;
+    default: return false;
+    }
+}
+enum class Drag { none, glitch, unknown };
+// Faces of the sheet the walk starts on and of the body's biggest sheet (the faces a glitch leaves out).
+// parts: the loose pieces that cause it (indices into the parts): without them the body has no glitch.
+struct DragFaces { size_t start=0,biggest=0; std::vector<uint32_t> parts; };
+// One look at the body. `from`: the loose piece whose part comes first and so picks the column; `at`: the one the walk starts on in that column. They needn't be the same: a block that
+// floats in front of a hinge no hull touches sends the walk to the hinge. Empty when it is part of the hull (its parts have faces in the biggest sheet, too: a sealed room's wall).
+struct DragWalk { size_t start=0,biggest=0; std::vector<uint32_t> from,at,start_parts; };
+inline Drag drag_walk(const Geometry& g,const std::vector<Part>& parts,size_t limit,DragWalk* out) {
+    Masks masks;
+    bool seeded=false;
+    Vec seed{};
+    int seed_face=0;
+    auto add=[&](Vec v,int c) {
+        put(masks,v,c);
+        if (!seeded && seed_code(c)) { seeded=true; seed=v; seed_face=c; }
+    };
+    for (const Part& p:parts) {
+        if (!p.geometry || !valid_rotation(p.rotation)) continue;
+        for (const Surface& s:p.geometry->surfaces) {
+            const Vec v=p.pos+transform(p.rotation,s.pos);
+            for (int c:codes(g,s,p.rotation)) { add(v,c); add(c<30?v+axes[c%6]:v,mirror[c]); }
+        }
+    }
+    try { register_panels(g,masks,door_panels(parts)); } catch (const std::exception&) { return Drag::unknown; }
+    if (masks.empty()) return Drag::none;
+    if (!seeded) {
+        for (const auto& [v,m]:masks) for (int c=0;c<58;++c) if ((m&(1ull<<c)) && seed_code(c)) return Drag::unknown;
+        return Drag::glitch; // nothing faces -Z: the walk never runs
+    }
+    int lo=seed[2],hi=seed[2];
+    for (const auto& [v,m]:masks) { lo=std::min(lo,v[2]); hi=std::max(hi,v[2]); }
+    Vec start{};
+    int code=-1;
+    for (int z=lo;z<=hi && code<0;++z) {
+        const auto it=masks.find({seed[0],seed[1],z});
+        if (it==masks.end()) continue;
+        for (int c=0;c<58;++c) if ((it->second&(1ull<<c)) && seed_code(c)) { start=it->first; code=c; break; }
+    }
+    if (code<0) return Drag::unknown;
+    const Masks pipes=pipe_registration(parts);
+    Masks seen;
+    size_t work=0;
+    bool closed=true;
+    size_t start_faces=0;
+    if (!walk_faces(g,masks,start,code,pipes,seen,work,limit,closed,[&](Vec,int) { ++start_faces; }))
+        return Drag::unknown;
+    size_t biggest=start_faces;
+    Vec big=start;
+    int big_code=code;
+    for (const auto& [v,m]:masks) for (int c=0;c<58;++c) if (m&(1ull<<c)) {
+        const auto it=seen.find(v);
+        if (it!=seen.end() && (it->second&(1ull<<c))) continue;
+        size_t faces=0;
+        if (!walk_faces(g,masks,v,c,pipes,seen,work,limit,closed,[&](Vec,int) { ++faces; })) return Drag::unknown;
+        if (faces>biggest) { biggest=faces; big=v; big_code=c; }
+    }
+    if (out) { out->start=start_faces; out->biggest=biggest; }
+    if (start_faces>=biggest) return Drag::none;
+    if (out) {
+        // The parts with a face in the sheet a face belongs to.
+        const auto parts_of=[&](Vec v,int c) {
+            Masks sheet;
+            size_t steps=0;
+            bool shut=true;
+            walk_faces(g,masks,v,c,pipes,sheet,steps,limit,shut,[](Vec,int) {});
+            const auto in=[&](Vec at,int n) { const auto it=sheet.find(at); return it!=sheet.end() && (it->second&(1ull<<n)); };
+            std::vector<uint32_t> found;
+            for (size_t i=0;i<parts.size();++i) {
+                const Part& p=parts[i];
+                if (!p.geometry || !valid_rotation(p.rotation)) continue;
+                bool has=false;
+                for (const Surface& s:p.geometry->surfaces) {
+                    const Vec at=p.pos+transform(p.rotation,s.pos);
+                    for (int n:codes(g,s,p.rotation)) has|=in(at,n) || in(n<30?at+axes[n%6]:at,mirror[n]);
+                    if (has) break;
+                }
+                if (has) found.push_back(uint32_t(i));
+            }
+            return found;
+        };
+        // put() may have split a square into its quarters since the face was added.
+        const auto face_at=[&](Vec v,int c) {
+            const auto it=masks.find(v);
+            if (it==masks.end()) return -1;
+            if (it->second&(1ull<<c)) return c;
+            for (int n=c%6;c<30 && n<30;n+=6) if (it->second&(1ull<<n)) return n;
+            return -1;
+        };
+        const auto hull=parts_of(big,big_code);
+        const auto loose=[&](std::vector<uint32_t> piece) {
+            for (const uint32_t i:piece) if (std::binary_search(hull.begin(),hull.end(),i)) return std::vector<uint32_t>{};
+            return piece;
+        };
+        out->start_parts=parts_of(start,code);
+        out->at=loose(out->start_parts);
+        const int first=face_at(seed,seed_face);
+        if (first>=0) out->from=loose(parts_of(seed,first));
+    }
+    return Drag::glitch;
+}
+inline Drag drag_glitch(const Geometry& g,const std::vector<Part>& parts,size_t limit=4000000,DragFaces* out=nullptr) {
+    if (!out) return drag_walk(g,parts,limit,nullptr);
+    DragWalk walk;
+    const Drag result=drag_walk(g,parts,limit,&walk);
+    out->start=walk.start; out->biggest=walk.biggest; out->parts.clear();
+    if (result!=Drag::glitch) return result;
+    // Who is to blame: the piece without which the glitch is gone, tried on the parts that are left. When neither is enough alone (several loose pieces), both go and the rest is looked at
+    // again.
+    std::vector<Part> left=parts;
+    std::vector<uint32_t> number(parts.size());
+    for (size_t i=0;i<number.size();++i) number[i]=uint32_t(i);
+    for (int round=0;round<4;++round) {
+        const auto without=[&](const std::vector<uint32_t>& gone,auto from) {
+            decltype(from) rest;
+            rest.reserve(from.size());
+            size_t next=0;
+            for (size_t i=0;i<from.size();++i) {
+                if (next<gone.size() && gone[next]==i) { ++next; continue; }
+                rest.push_back(from[i]);
+            }
+            return rest;
+        };
+        const auto blame=[&](const std::vector<uint32_t>& piece) { for (const uint32_t i:piece) out->parts.push_back(number[i]); };
+        const auto cured=[&](const std::vector<uint32_t>& piece) {
+            return !piece.empty() && drag_walk(g,without(piece,left),limit,nullptr)==Drag::none;
+        };
+        if (cured(walk.from)) { blame(walk.from); break; }
+        if (walk.at!=walk.from && cured(walk.at)) { blame(walk.at); break; }
+        std::vector<uint32_t> both=walk.from;
+        both.insert(both.end(),walk.at.begin(),walk.at.end());
+        std::sort(both.begin(),both.end());
+        both.erase(std::unique(both.begin(),both.end()),both.end());
+        if (both.empty()) { if (!round) blame(walk.start_parts); break; } // no loose piece: where the walk starts
+        blame(both);
+        left=without(both,left); number=without(both,number);
+        walk=DragWalk{};
+        if (drag_walk(g,left,limit,&walk)!=Drag::glitch) break;
+    }
+    std::sort(out->parts.begin(),out->parts.end());
+    return result;
+}
+// The Spawn tooltip's rule: the walks leave out 5% or more of all the bodies' faces.
+inline bool drag_matters(size_t missed,size_t faces) { return missed>0 && missed*20>=faces; }
+// The bodies it is about, the one that misses most first: as many as it takes until what the others miss wouldn't be worth a word. (A hinge of eight parts that misses 26 of a plane's
+// 23,000 faces isn't why the tooltip says so.) missed: per body; the answer: indices into it.
+inline std::vector<size_t> drag_bodies(const std::vector<size_t>& missed,size_t faces) {
+    std::vector<size_t> order;
+    size_t rest=0;
+    for (size_t i=0;i<missed.size();++i) if (missed[i]) { order.push_back(i); rest+=missed[i]; }
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b) { return missed[a]>missed[b]; });
+    size_t n=0;
+    while (n<order.size() && drag_matters(rest,faces)) rest-=missed[order[n++]];
+    order.resize(n);
+    return order;
 }
 inline bool gas(int type) { return type==3 || type==4 || type==7 || type==10 || type==11 || type==12; }
 struct Contents {

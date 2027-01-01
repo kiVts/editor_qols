@@ -3,7 +3,10 @@
 #include "native_snapshot.h"
 #include "native_signatures.h"
 #include "code_match.h"
+#include "gate_closures.h"
+#include "gate_graph.h"
 #include "pipe_plan.h"
+#include "live_settings.h"
 #include "sdk_v4.hpp"
 #include "game.h"
 #include "hooks.h"
@@ -48,7 +51,13 @@ Lookup lookup_native{}, vehicle_lookup_native{};
 Refresh refresh_native{};
 bool active = false, faulted = false;
 const native::Layout* L = nullptr; // this build's editor / body / world fields
-int bypass_key = VK_LMENU;
+std::atomic<int> bypass_key{VK_LMENU}; // 0: none; can be changed while the game runs
+int bypass_setting() {
+    std::wstring key;
+    swml2::setting(L"general", L"pipe_bypass", key);
+    return key == L"Left Ctrl" ? VK_LCONTROL : key == L"Left Shift" ? VK_LSHIFT : key == L"None" ? 0 : VK_LMENU;
+}
+void read_live() { const int now = bypass_setting(); if (bypass_key.exchange(now) != now) swlog("smart piping: another key places without connecting now (settings)"); }
 struct Placement { Ptr editor = 0; };
 thread_local Placement* placement = nullptr;
 thread_local bool replaying = false;
@@ -63,7 +72,7 @@ struct Loaded {
 };
 std::map<std::string, Loaded, std::less<>> definitions;
 
-bool bypass() { return bypass_key && (GetAsyncKeyState(bypass_key) & 0x8000); }
+bool bypass() { const int key = bypass_key; return key && (GetAsyncKeyState(key) & 0x8000); }
 void fail(const char* reason) {
     faulted = true;
     qol::status(qol::pipes, "stopped: %s; restart the game before further smart edits", reason);
@@ -445,7 +454,15 @@ void event_hook(Ptr editor, Ptr a, Ptr b, Ptr c, Ptr d, Ptr e, uint32_t button, 
 }
 
 const native::Build* active_build = nullptr;
+// Set when the newest audited set holds relocated (gate_graph_match.h): its functions' places on the running game.
+const pipes_graph::Graph* active_graph = nullptr;
+std::vector<uint32_t> graph_places;
 Ptr binding(const char* name) {
+    if (active_graph) {
+        for (size_t r = 0; r < active_graph->root_count; ++r)
+            if (std::strcmp(active_graph->roots[r].name,name) == 0) return graph_places[r] ? game_base()+graph_places[r] : 0;
+        return 0;
+    }
     if (!active_build) return 0;
     for (auto* item = active_build->begin; item != active_build->end; ++item)
         if (std::strcmp(item->name,name) == 0) return game_base()+item->rva;
@@ -454,27 +471,134 @@ Ptr binding(const char* name) {
 // The placement support check ("attach") may carry swQolSuite's always-supported patch (code_match.h): then it isn't
 // hooked, and pipes still connect through the other hooks.
 bool attach_patched = false;
-bool verify(const native::Signature& signature) {
-    const bool attach = std::strcmp(signature.name,"attach") == 0;
-    switch (match_code(reinterpret_cast<const uint8_t*>(game_base()+signature.rva),signature.pattern,attach)) {
-    case CodeMatch::same: return true;
-    case CodeMatch::returns_true:
-        attach_patched = true;
-        swlog("smart piping: the placement support check already returns true (swQolSuite's Disable Placement Support "
-              "Check); it is left as it is and pipes still connect");
-        return true;
-    case CodeMatch::changed: break;
+size_t pattern_bytes(const char* pattern) { return (std::strlen(pattern) + 1) / 3; }
+// One signature on the running game: same, the attach patch, or changed (also out of the image or unreadable).
+CodeMatch match_live(const native::Signature& signature, size_t image_size) {
+    if (signature.rva > image_size || pattern_bytes(signature.pattern) > image_size - signature.rva) return CodeMatch::changed;
+    __try {
+        return match_code(reinterpret_cast<const uint8_t*>(game_base()+signature.rva),signature.pattern,
+                          std::strcmp(signature.name,"attach") == 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return CodeMatch::changed; }
+}
+// Every signature of an audited build's set holds on the running game (its code, byte for byte, at its place); the name
+// of the first one that doesn't, else nullptr. *patched: the attach check carries the always-supported patch.
+const char* first_changed(const native::Build& build, size_t image_size, bool* patched) {
+    *patched = false;
+    for (auto* item = build.begin; item != build.end; ++item) {
+        const CodeMatch m = match_live(*item, image_size);
+        if (m == CodeMatch::changed) return item->name;
+        if (m == CodeMatch::returns_true) *patched = true;
     }
-    swlog("smart piping: native binding changed: %s",signature.name);
+    return nullptr;
+}
+// A set of another build than the running one also needs every function its signatures reach unchanged at its place
+// (gate_closures.h): the rva of the first that differs, 0 when all are there (kNoClosure: none listed).
+uint32_t closure_changed(uint32_t build, size_t image_size) {
+    __try {
+        return gate_closure::first_changed("pipes", build, reinterpret_cast<const uint8_t*>(game_base()), image_size);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return gate_closure::kNoClosure; }
+}
+// The bindings native_adapter.cpp hooks or calls: the graph must find each at exactly one place.
+bool used_binding(const char* name) {
+    for (const char* used : {"event","attach","append","dispatch","list_destroy","capture","copy","remove","add","lookup",
+                             "vehicle_lookup","refresh"})
+        if (std::strcmp(name,used) == 0) return true;
     return false;
+}
+bool text_range(uint32_t* begin, uint32_t* end) {
+    const auto base = game_base();
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    const auto* sec = IMAGE_FIRST_SECTION(nt);
+    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+        if (std::memcmp(sec[i].Name,".text",6) == 0) {
+            *begin = sec[i].VirtualAddress;
+            *end = sec[i].VirtualAddress + sec[i].Misc.VirtualSize;
+            return *end > *begin && *end <= nt->OptionalHeader.SizeOfImage;
+        }
+    return false;
+}
+// The graph's roots on the running game (places, attach patched); the first root that doesn't hold, else nullptr.
+const char* graph_roots(const pipes_graph::Graph& graph, size_t image_size, std::vector<uint32_t>& places, bool* patched) {
+    uint32_t tb = 0, te = 0;
+    if (!text_range(&tb,&te)) return "the game's .text";
+    pipes_graph::Matcher matcher(graph, {reinterpret_cast<const uint8_t*>(game_base()), image_size, tb, te});
+    const char* why = matcher.match(used_binding, places);
+    *patched = false;
+    for (size_t r = 0; !why && r < graph.root_count; ++r)
+        if (std::strcmp(graph.roots[r].name,"attach") == 0)
+            *patched = matcher.start_of(graph.roots[r].node) == pipes_graph::Start::returns_true;
+    return why;
+}
+const char* graph_roots_guarded(const pipes_graph::Graph& graph, size_t image_size, std::vector<uint32_t>& places, bool* patched) {
+    __try { return graph_roots(graph, image_size, places, patched); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return "unreadable game code"; }
+}
+size_t live_image_size() {
+    __try {
+        const auto base = game_base();
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (!base || dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        return nt->Signature == IMAGE_NT_SIGNATURE ? nt->OptionalHeader.SizeOfImage : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 }
 bool install_native() {
+    // The audited signature sets are tried by content, not by the game's build number: the first whose every binding
+    // holds (and whose field layout is known) is used, so an update that leaves the pipe editor code alone keeps
+    // Smart Piping and one that changes any of it switches it off.
     const native::Build* build = nullptr;
-    for (auto& candidate : native::builds) if (candidate.build == game_build()) build = &candidate;
-    for (auto& layout : native::layouts) if (build && layout.build == build->build) L = &layout;
-    if (!build || !L) { qol::status(qol::pipes, "unavailable: game build has no verified pipe editor bindings"); return false; }
-    for (auto* item = build->begin; item != build->end; ++item) if (!verify(*item)) { qol::status(qol::pipes, "unavailable: native pipe editor code differs"); return false; }
+    const char* changed = nullptr;
+    const size_t image_size = live_image_size();
+    for (int pass = 0; pass < 2 && !build; ++pass) // the build's own set first
+    for (auto& candidate : native::builds) {
+        if ((candidate.build == game_build()) != (pass == 0)) continue;
+        const native::Layout* layout = nullptr;
+        for (auto& l : native::layouts) if (l.build == candidate.build) layout = &l;
+        bool patched = false;
+        const char* why = layout && image_size ? first_changed(candidate, image_size, &patched) : "layout";
+        if (!why && candidate.build != game_build()) {
+            if (const uint32_t at = closure_changed(candidate.build, image_size)) {
+                swlog("smart piping: the pipe editor code audited on %08x matches, but a function it reaches differs (+0x%x)",
+                      candidate.build, at);
+                why = "a function the bindings reach";
+            }
+        }
+        if (!why) { build = &candidate; L = layout; attach_patched = patched; break; }
+        if (candidate.build == game_build() || !changed) changed = why;
+    }
+    // None holds where its build had it: the newest set relocated (the same code apart from where things are, every
+    // function it reaches included; gate_graph_match.h).
+    for (const auto& graph : pipes_graph::kGraphs) {
+        if (build || !image_size) break;
+        const native::Layout* layout = nullptr;
+        for (auto& l : native::layouts) if (l.build == graph.build) layout = &l;
+        const native::Build* set = nullptr;
+        for (auto& candidate : native::builds) if (candidate.build == graph.build) set = &candidate;
+        if (!layout || !set) continue;
+        bool patched = false;
+        std::vector<uint32_t> places;
+        if (const char* why = graph_roots_guarded(graph, image_size, places, &patched)) {
+            swlog("smart piping: the pipe editor code audited on %08x isn't there relocated either (first difference: %s)",
+                  graph.build, why);
+            continue;
+        }
+        build = set; L = layout; attach_patched = patched;
+        active_graph = &graph;
+        graph_places = std::move(places);
+        swlog("smart piping: build %08x runs the pipe editor code audited on %08x at other places", game_build(), graph.build);
+    }
+    if (!build) {
+        swlog("smart piping: the pipe editor code differs from every audited version (build %08x; first difference: %s)",
+              game_build(), changed ? changed : "none audited");
+        qol::status(qol::pipes, "unavailable: native pipe editor code differs");
+        return false;
+    }
+    if (build->build != game_build() && !active_graph) swlog("smart piping: build %08x runs the pipe editor code audited on %08x", game_build(), build->build);
+    if (attach_patched)
+        swlog("smart piping: the placement support check already returns true (swQolSuite's Disable Placement Support "
+              "Check); it is left as it is and pipes still connect");
     active_build = build;
     capture_native = reinterpret_cast<Capture>(binding("capture"));
     copy_native = reinterpret_cast<Copy>(binding("copy"));
@@ -483,13 +607,8 @@ bool install_native() {
     lookup_native = reinterpret_cast<Lookup>(binding("lookup"));
     vehicle_lookup_native = reinterpret_cast<Lookup>(binding("vehicle_lookup"));
     refresh_native = reinterpret_cast<Refresh>(binding("refresh"));
-    bypass_key = VK_LMENU;
-    std::string bypass;
-    if (swml4::get("pipe_bypass", bypass) == SWML_OK) {
-        if (bypass == "\"Left Ctrl\"") bypass_key = VK_LCONTROL;
-        else if (bypass == "\"Left Shift\"") bypass_key = VK_LSHIFT;
-        else if (bypass == "\"None\"") bypass_key = 0;
-    }
+    bypass_key = bypass_setting();
+    settings_follow(&read_live);
     if (!hook_address(binding("event"),reinterpret_cast<void*>(&event_hook),reinterpret_cast<void**>(&original_event)) ||
         (!attach_patched && !hook_address(binding("attach"),reinterpret_cast<void*>(&attach_hook),reinterpret_cast<void**>(&original_attach))) ||
         !hook_address(binding("append"),reinterpret_cast<void*>(&append_hook),reinterpret_cast<void**>(&original_append)) ||

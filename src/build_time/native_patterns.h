@@ -34,12 +34,10 @@ inline constexpr const char* editor_enter_return =
     "E8 ?? ?? ?? ?? C7 86 B0 03 00 00 00 00 00 00 80 BE 74 15 00 00 00 75 14 41 83 BE D0 EE 00 00 00 77 0A 48 8B CE "
     "E8 ?? ?? ?? ?? EB 3D 48 8B 46 70 4C 8D 88 70 B6 0B 00 4C 8D 80 ?? ?? ?? ?? 49 8D 86 C8 EE 00 00 48 89 44 24 20 "
     "48 8B 56 08 48 8B 8E C8 13 00 00 E8 ?? ?? ?? ?? 48 8B CE E8 ?? ?? ?? ?? C6 86 74 15 00 00 00 4C 8B AE C8 13 00 00";
-// Offset of the disp32 in editor_enter_return's cmp dword ptr [r14 + disp32], 0: the returned vehicle's data size.
 inline constexpr int editor_enter_return_size = 0x1b;
 // Offset of editor_enter_return in editor enter, and of its call to editor_reset.
 inline constexpr int editor_enter_return_at = 0x506;
 inline constexpr int editor_enter_return_reset = 0x5d;
-// Offset of movss xmm6, [rip+disp32] inside thumb_rows: the row height, which is also the name row y.
 inline constexpr int thumb_rows_pitch_load = 0x62;
 // The editor functions above as Stormworks v1.15.28 builds them: the same arguments and results, some of the editor's
 // fields elsewhere. Tried first; the forms above are for earlier builds.

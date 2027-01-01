@@ -36,4 +36,14 @@ inline constexpr int icon_ctor_call = 0x3a;
 inline constexpr int add_child_call = 0x49;
 inline constexpr const char* action_dispatch =
     "8B 85 B8 03 00 00 83 C0 FE 3D 8F 00 00 00 0F 87 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 8B 8C 82 ?? ?? ?? ?? 48 03 CA FF E1";
+inline constexpr const char* sort_button =
+    "48 8B C4 4C 89 48 20 4C 89 40 18 48 89 48 08 55 53 56 57 41 54 41 56 41 57 48 8D 68 A9 48 81 EC B0 00 00 00 "
+    "0F 29 70 B8 4D 8B F1 4D 8B F8 48 8B F2 B9 A8 00 00 00 E8 ?? ?? ?? ?? 48 89 45 CF C7 45 5F C0 78 56 FF";
+inline constexpr const char* tooltip_show =
+    "80 B9 A0 00 00 00 00 75 71 8B 81 9C 00 00 00 BA FF FF FF FF C6 81 A0 00 00 00 01 C6 41 1C 01 44 8D 42 02 41 3B C0 "
+    "77 08 85 C0 41 0F 44 D0 EB 0A 83 F8 02 44 0F 44 C2 41 8B D0 0F B6 81 90 00 00 00 45 33 C0 66 0F 6E C2 0F 5B C0 88 "
+    "41 72 0F B6 41 71 C6 41 70 01 48 C7 81 80 00 00 00 0F 00 00 00 88 41 73";
+inline constexpr const char* hover_on = "80 B9 A0 00 00 00 00 74 0F C7 81 A4 00 00 00 01 00 00 00 E9";
+inline constexpr const char* hover_off = "C7 81 A4 00 00 00 00 00 00 00 E9";
+
 } // namespace save_folders::patterns

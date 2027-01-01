@@ -6,5 +6,6 @@ struct Settings {
     int size_percent = 90;      // logic node size, 100 = the game's own
     int hover_size_percent = 130; // the hovered node, on top of size_percent
 };
+Settings settings(); // as they are in the mod's settings file now
 bool install(const Settings& settings);
 }

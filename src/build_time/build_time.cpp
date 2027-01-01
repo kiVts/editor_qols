@@ -5,6 +5,7 @@
 #include "settings_copy/native_patterns.h"
 
 #include "hooks.h"
+#include "live_settings.h"
 #include "log.h"
 #include "resolve.h"
 #include "sdk_v4.hpp"
@@ -52,8 +53,6 @@ using Load = uint64_t (*)(Ptr editor, Ptr app, Ptr state, GameString* path, uint
 using Save = void (*)(Ptr editor, Ptr app, Ptr state, GameString* name, uint64_t flag);
 using Reset = void (*)(Ptr editor);
 using Autosave = void (*)(Ptr editor, Ptr app, Ptr state);
-// Editor enter takes 4 arguments (editor, 2 more, the game object with the workbench data); check_hook_args.py reads
-// its rbp frame as up to 28, so all 28 slots are passed on.
 using Enter = void (*)(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr,
                        Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr);
 
@@ -90,7 +89,7 @@ std::atomic<CardVisible> card_visible_extra{nullptr};
 bool card_visible_hooked = false; // card_visible_hook is in place (with Build Time or only for the callback)
 std::mutex lock;     // the ledger: editor update, UI updates and the menus can run on different threads
 Ledger ledger;
-uint64_t idle_limit_ms = 5 * 60 * 1000;
+std::atomic<uint64_t> idle_limit_ms{5 * 60 * 1000};
 Activity activity;
 std::unordered_map<Ptr, uint32_t> tall_grids; // grid -> the cell height bits we gave it
 bool store_failed_logged = false;
@@ -538,7 +537,6 @@ bool image_range() {
     image_end = base + nt->OptionalHeader.SizeOfImage;
     return true;
 }
-// movss xmm6, [rip+disp32] in the card's init: the row height (and the name row's y).
 bool read_pitch(Ptr rows) {
     const Ptr at = rows + patterns::thumb_rows_pitch_load;
     uint8_t opcode[4];
@@ -597,6 +595,11 @@ bool ensure_card_visible() {
     return true;
 }
 
+uint64_t idle_setting() { return uint64_t(swml2::integer(L"general", L"build_time_afk_minutes", 5, 0, 1440)) * 60000; }
+void read_live() {
+    swml_live::update(idle_limit_ms, idle_setting(), "build time: milliseconds until you count as away");
+}
+
 bool install() {
     image_range();
     const auto* v2 = swml2::api();
@@ -604,13 +607,8 @@ bool install() {
         qol::status(qol::build_time, "unavailable: SWML storage is missing");
         return false;
     }
-    std::string idle;
-    if (swml4::get("build_time_afk_minutes", idle) == SWML_OK) {
-        try {
-            const auto v = swml_json::parse(idle);
-            if (v.is_number() && v.number() >= 0 && v.number() <= 1440) idle_limit_ms = uint64_t(v.number() * 60000);
-        } catch (...) {}
-    }
+    idle_limit_ms = idle_setting();
+    settings_follow(&read_live);
     g.game_new = reinterpret_cast<GameNew>(shared("game_new"));
     g.reserve = reinterpret_cast<Reserve>(shared("string_reserve"));
     g.child_push = reinterpret_cast<ChildPush>(shared("child_push"));

@@ -8,6 +8,9 @@
 #include "log.h"
 #include "resolve.h"
 #include "input_bindings.h"
+#include "keys/editor_keys.h"
+#include "button_place.h"
+#include "live_settings.h"
 #include <windows.h>
 #include <algorithm>
 #include <array>
@@ -36,7 +39,7 @@ constexpr uint64_t kFlashMs = 150;
 constexpr size_t kVtableCopySlots = 80;
 constexpr uint32_t kTooltipColor = 0xff27292a;
 constexpr float kButtonSize = 0.14f, kArrowSize = 0.04f, kScreenMargin = 0.01f;
-constexpr size_t kButtonTooltip = 0x88, kX = 0x08, kWidth = 0x10;
+constexpr size_t kButtonTooltip = 0x88, kX = 0x08, kY = 0x0c, kWidth = 0x10;
 constexpr int kMaxRows = 512, kPastePasses = 3;
 constexpr size_t kEditorFromContext = 0x448, kHistory = 0x370, kHistoryCursor = 0x18;
 constexpr size_t kSerializer = 0x3b8, kSerializerMode = 0x3d8, kSnapshotSize = 200, kRecordSize = 0xe0;
@@ -454,6 +457,11 @@ void fit_tooltip(Ptr button) {
     }
 }
 
+void move_button(Ptr button, float x, float y) {
+    if (!button) return;
+    if (rd_or<float>(button + kX) != x) write_raw(button + kX, &x, 4);
+    if (rd_or<float>(button + kY) != y) write_raw(button + kY, &y, 4);
+}
 void set_enabled(Ptr button, Ptr context, bool on) {
     if (button && (rd_or<uint8_t>(button + kButtonEnabled) != 0) != on) set_enabled_native(button, context, on);
 }
@@ -629,18 +637,13 @@ bool paste_allowed(Ptr panel) {
 // ---- hotkeys -------------------------------------------------------------------------------
 // Polled on the editor frame: the game window must be in front and no text box may have focus.
 // A hotkey presses the on-screen button, so it flashes like a click and obeys its disabled state.
-struct Hotkey { swml_input::Binding binding; bool down = false; uint64_t flash_until = 0; };
+struct Hotkey { std::atomic<uint64_t> bound{0}; bool down = false; uint64_t flash_until = 0; }; // bound: modifiers << 32 | key
 Hotkey hotkey_copy, hotkey_paste;
 
 bool game_in_front() {
     DWORD pid = 0;
     HWND window = GetForegroundWindow();
     return window && GetWindowThreadProcessId(window, &pid) && pid == GetCurrentProcessId();
-}
-uint32_t modifiers_now() {
-    auto down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
-    return (down(VK_CONTROL) ? SWML_KEY_CTRL : 0) | (down(VK_SHIFT) ? SWML_KEY_SHIFT : 0) | (down(VK_MENU) ? SWML_KEY_ALT : 0) |
-        (down(VK_LWIN) || down(VK_RWIN) ? SWML_KEY_SUPER : 0);
 }
 bool typing(Ptr context) {
     Ptr focus = rd_or<Ptr>(context + kContextFocus);
@@ -650,7 +653,8 @@ bool typing(Ptr context) {
         name.find("textbox") != std::string::npos || name.find("text_box") != std::string::npos;
 }
 bool pressed(Hotkey& key, bool front) {
-    bool now = front && key.binding.key && (GetAsyncKeyState(int(key.binding.key)) & 0x8000) && modifiers_now() == key.binding.modifiers;
+    const uint64_t bound = key.bound;
+    bool now = front && uint32_t(bound) && (GetAsyncKeyState(int(uint32_t(bound))) & 0x8000) && editor_keys::modifiers_now() == uint32_t(bound >> 32);
     bool edge = now && !key.down;
     key.down = now;
     return edge;
@@ -667,14 +671,18 @@ void end_flash(Hotkey& key, Ptr button, Ptr context) {
     key.flash_until = 0;
     if (button) button_slot<ButtonState>(rd_or<Ptr>(context + kContextHover) == button ? kSlotHoverEnter : kSlotHoverLeave)(button);
 }
-swml_input::Binding read_binding(const char* id, const char* fallback) {
-    std::string json, text = fallback;
-    if (swml4::get(id, json) == SWML_OK) {
-        try { auto v = swml_json::parse(json); if (v.is_string()) text = v.string(); } catch (...) {}
-    }
-    auto parsed = swml_input::parse(text);
-    if (!parsed) { swlog("settings copy: bad key \"%s\" for %s, using %s", text.c_str(), id, fallback); parsed = swml_input::parse(fallback); }
-    return *parsed;
+constexpr swml_input::Binding kCopyDefault{'C', SWML_KEY_CTRL}, kPasteDefault{'V', SWML_KEY_CTRL};
+swml_input::Binding read_key(Hotkey& key, const char* id, swml_input::Binding fallback) {
+    const auto b = editor_keys::binding(id, fallback);
+    key.bound = uint64_t(b.modifiers) << 32 | b.key;
+    return b;
+}
+void read_keys() { // also after every change of the settings: Controls' Apply writes them there
+    const auto copy = read_key(hotkey_copy, "editor_qol.copy", kCopyDefault), paste = read_key(hotkey_paste, "editor_qol.paste", kPasteDefault);
+    static std::string said;
+    std::string now = swml_input::format(copy) + " / " + swml_input::format(paste);
+    if (now != said) swlog("settings copy: keys %s", now.c_str());
+    said = std::move(now);
 }
 bool setting_on(const char* id, bool fallback) {
     std::string json;
@@ -705,6 +713,9 @@ void update_buttons(Ptr panel, Ptr context) {
     if (pressed(hotkey_paste, front) && !text) press_button(hotkey_paste, paste, context, true);
     end_flash(hotkey_copy, copy, context);
     end_flash(hotkey_paste, paste, context);
+    const ButtonPlace at = button_place(rd_or<float>(parent + kWidth), button_x[0], button_y);
+    move_button(copy, at.copy_x, at.y);
+    move_button(paste, at.paste_x, at.y);
     fit_tooltip(copy);
     fit_tooltip(paste);
     set_visible(copy, target != 0);
@@ -768,8 +779,7 @@ bool install() {
     auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image_begin + dos->e_lfanew);
     image_end = image_begin + nt->OptionalHeader.SizeOfImage;
     log_rows = setting_on("log_rows", false);
-    hotkey_copy.binding = read_binding("copy_key", "Ctrl+C");
-    hotkey_paste.binding = read_binding("paste_key", "Ctrl+V");
+    read_keys();
     button_x[0] = float(swml4::number("button_x", 0.03));
     button_x[1] = button_x[0] + 0.16f;
     button_y = float(swml4::number("button_y", 0.0));
@@ -800,9 +810,11 @@ bool install() {
         return false;
     }
     active = true;
+    settings_follow(&read_keys);
+    editor_keys::add_row("editor_qol.copy", "Copy Block Settings", kCopyDefault);
+    const auto where = editor_keys::add_row("editor_qol.paste", "Paste Block Settings", kPasteDefault);
     qol::status(qol::settings_copy, "active: copy and paste block settings in the editor");
-    swlog("settings copy: active (keys %s / %s, rows log %s)", swml_input::format(hotkey_copy.binding).c_str(),
-          swml_input::format(hotkey_paste.binding).c_str(), log_rows ? "on" : "off");
+    swlog("settings copy: active (keys %s, rows log %s)", editor_keys::where_text(where), log_rows ? "on" : "off");
     return true;
 }
 } // namespace esc

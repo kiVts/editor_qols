@@ -8,7 +8,14 @@
 namespace qol {
 namespace {
 std::mutex lock;
-std::string parts[feature_count] = {"off", "off", "off", "off", "off", "off", "off", "off", "off", "off"};
+constexpr const char* kNames[feature_count] = {"Smart Piping", "Settings Copy", "Spawn Info", "Build Time", "Logic Focus", "Hex Colour", "Fast Autosave",
+    "Save Folders", "Centre of Lift", "Build Outside Bench", "Text Fields", "Editor Chat", "X-ray", "Part Search", "View Box", "Link Tracer",
+    "Logic Search", "Second Hotbar", "Colour Pages"};
+struct Parts {
+    std::string text[feature_count];
+    Parts() { for (auto& t : text) t = "off"; }
+    std::string& operator[](int i) { return text[i]; }
+} parts;
 }
 void status(Feature feature, const char* fmt, ...) {
     char text[256];
@@ -18,10 +25,15 @@ void status(Feature feature, const char* fmt, ...) {
     va_end(args);
     std::lock_guard guard(lock);
     parts[feature] = text;
-    mod_status("Smart Piping: %s | Settings Copy: %s | Spawn Info: %s | Build Time: %s | Logic Focus: %s | Hex Colour: %s"
-               " | Fast Autosave: %s | Save Folders: %s | Centre of Lift: %s | Build Outside Bench: %s",
-               parts[pipes].c_str(), parts[settings_copy].c_str(), parts[spawn_info].c_str(),
-               parts[build_time].c_str(), parts[logic_focus].c_str(), parts[hex_color].c_str(),
-               parts[autosave_thumb].c_str(), parts[save_folders].c_str(), parts[centre_of_lift].c_str(), parts[build_area].c_str());
+    // The line holds 511 characters: only what isn't simply on is named, so after a game update nothing falls off its end.
+    std::string line;
+    int on = 0;
+    for (int i = 0; i < feature_count; ++i) {
+        const std::string& s = parts[i];
+        if (s == "on" || s.rfind("on ", 0) == 0 || s.rfind("active", 0) == 0) { ++on; if (s.find("unavailable") == s.npos) continue; }
+        if (!line.empty()) line += " | ";
+        line += std::string(kNames[i]) + ": " + s;
+    }
+    mod_status("%d of %d parts on%s%s", on, int(feature_count), line.empty() ? "" : " | ", line.c_str());
 }
 }

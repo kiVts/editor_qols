@@ -33,6 +33,7 @@ struct Ring { Ptr data; uint32_t capacity, head, count; };
 constexpr size_t kX = 0x08, kY = 0x0c, kWidth = 0x10, kHeight = 0x14, kAnchor = 0x18, kParent = 0x20;
 constexpr size_t kChildren = 0x30;
 constexpr size_t kSlotVisible = 30;
+constexpr size_t kGridPressedSlot = 33;
 constexpr size_t kGridCards = 0x58;      // ring of cards
 constexpr size_t kGridSelected = 0xa0;   // the card last clicked
 constexpr size_t kGridGroups = 0xd8;     // the editor's group list
@@ -126,6 +127,22 @@ Ptr image_begin = 0, image_end = 0;
 Ptr grid_vtable = 0, card_vtable = 0, row_vtable = 0, rect_vtable = 0, icon_vtable = 0, picture_vtable = 0;
 Ptr save_view_vtable = 0, load_view_vtable = 0, text_vtable = 0;
 Visible original_grid_visible{};
+using MakeSortButton = Ptr (*)(Ptr unused, Ptr context, GameString* icon, GameString* tooltip, uint32_t flags);
+using Pressed = void (*)(Ptr grid, Ptr context, Ptr element);
+MakeSortButton make_sort_button{};
+using TooltipShow = void (*)(Ptr tooltip);
+using HoverLook = void (*)(Ptr button, Ptr context);
+TooltipShow tooltip_show{}; // set only when everything pass_hover uses was found
+Ptr point_button_vtable = 0, tooltip_vtable = 0;
+constexpr size_t kSlotHoverOn = 15, kSlotHoverOff = 16;
+Pressed original_pressed{};
+struct SortFields { size_t none = 0, atoz = 0, search = 0, mode = 0; } sort_fields;
+enum class Sort : uint8_t { none, atoz, folders };
+struct SortButton {
+    Sort sort = Sort::none;
+    Ptr none = 0, atoz = 0, folders = 0, search = 0, row = 0; // the buttons and the search box as made (one set per grid build; folders: 0 in a grid without any)
+};
+std::unordered_map<Ptr, SortButton> sort_buttons; // by grid
 std::atomic<bool> active{false};
 std::recursive_mutex lock; // the menus' hooks call each other (a fill lays out, an action fills)
 
@@ -414,9 +431,24 @@ bool row_override_entry(uintptr_t card, std::string& icon, std::string& text) {
     return row_override(card, icon, text);
 }
 
+Ptr grid_of(Ptr element) {
+    for (int depth = 0; element && depth < 6; ++depth, element = rd_or<Ptr>(element + kParent))
+        if (is(element, grid_vtable)) return element;
+    return 0;
+}
+bool folders_only(Ptr grid) {
+    const auto it = sort_buttons.find(grid);
+    return it != sort_buttons.end() && it->second.sort == Sort::folders;
+}
+
 void card_visible(uintptr_t card, uintptr_t context, uint64_t shown) {
     if (!active) return;
     std::lock_guard guard(lock);
+    // Folders only: a vehicle card the game shows goes again (the folder, Back and New folder cards stay).
+    if ((shown & 0xff) && !ours(card) && folders_only(grid_of(card))) {
+        if (const auto visible = slot<Visible>(card, kSlotVisible)) visible(card, context, 0);
+        return;
+    }
     const auto it = owned.find(card);
     if (it == owned.end() || !ours(card)) return;
     const Owned& o = it->second;
@@ -697,8 +729,16 @@ struct Header {
 };
 std::unordered_map<Ptr, Header> headers;
 
-void show(Ptr element, Ptr context, bool on) {
-    if (const auto visible = element ? slot<Visible>(element, kSlotVisible) : nullptr) visible(element, context, on ? 0xff : 0);
+// How much of each grid shows (0 .. 255): the game fades a tab in and out by handing this to everything in it, every frame. Our controls are given the same, else they
+// stay solid until the tab is gone, moving away with it beside the next one's.
+std::unordered_map<Ptr, uint8_t> grid_alpha;
+uint8_t alpha_of(Ptr grid) {
+    if (!rd_or<uint8_t>(grid + 0x1c)) return 0;
+    const auto it = grid_alpha.find(grid);
+    return it == grid_alpha.end() ? 0xff : it->second;
+}
+void show(Ptr element, Ptr context, uint8_t alpha) {
+    if (const auto visible = element ? slot<Visible>(element, kSlotVisible) : nullptr) visible(element, context, alpha);
 }
 bool header_alive(Ptr grid, const Header& h) {
     return h.container && rd_or<Ptr>(grid + kGridHeader) == h.container && has_child(h.container, h.box);
@@ -798,11 +838,11 @@ void set_text(Ptr text, Ptr context, const std::string& value, uint32_t colour, 
 void update_header(Ptr grid, Ptr context, const std::string& path) {
     Header* h = header_of(grid, context);
     if (!h) return;
-    const bool grid_shown = rd_or<uint8_t>(grid + 0x1c) != 0;
-    show(rd_or<Ptr>(grid + kGridDropdown), context, false);
-    show(rd_or<Ptr>(grid + kGridPlus), context, false);
+    const uint8_t alpha = alpha_of(grid);
+    show(rd_or<Ptr>(grid + kGridDropdown), context, 0);
+    show(rd_or<Ptr>(grid + kGridPlus), context, 0);
     const Ptr trash = rd_or<Ptr>(grid + kGridTrash);
-    if (has_child(h->container, trash)) show(trash, context, grid_shown && !path.empty());
+    if (has_child(h->container, trash)) show(trash, context, path.empty() ? 0 : alpha);
 
     // "Vehicles", then each folder; deep paths keep the root, "…" and the last two.
     std::vector<std::pair<std::string, int>> parts{{"Vehicles", 0}};
@@ -824,17 +864,17 @@ void update_header(Ptr grid, Ptr context, const std::string& path) {
     const float sep_w = text_width(separator, h->scale);
     float x = h->text_x;
     if (h->icon) { // the group icon first, then the path
-        show(h->icon, context, grid_shown);
+        show(h->icon, context, alpha);
         x += kPathIcon + gap;
     }
-    show(h->box, context, grid_shown);
+    show(h->box, context, alpha);
     for (int i = 0; i < kPathSlots; ++i) {
         const bool used = size_t(i) < parts.size();
         const bool last = size_t(i) + 1 == parts.size();
         if (!used) {
-            show(h->link[i], context, false);
-            show(h->text[i], context, false);
-            show(h->sep[i], context, false);
+            show(h->link[i], context, 0);
+            show(h->text[i], context, 0);
+            show(h->sep[i], context, 0);
             continue;
         }
         const std::string& name = parts[size_t(i)].first;
@@ -842,7 +882,7 @@ void update_header(Ptr grid, Ptr context, const std::string& path) {
         const bool link = !last && parts[size_t(i)].second >= 0;
         h->depth[i] = parts[size_t(i)].second;
         set_text(h->text[i], context, name, link ? kBlue : (last ? kTextWhite : kGrey), x, y, std::max(w + 0.08f, h->area.x + h->area.w - x));
-        show(h->text[i], context, grid_shown);
+        show(h->text[i], context, alpha);
         // The link is a button the size of its name: the name's width and one line, with a margin round it, on the
         // text's line (same anchor: middle left). Resized natively, so its drawn hover follows (see button_resize).
         const float mx = 0.008f, my = 0.006f, bw = w + 2 * mx, bh = 0.048f * h->scale / 0.0005f + 2 * my;
@@ -850,17 +890,108 @@ void update_header(Ptr grid, Ptr context, const std::string& path) {
         wr(h->link[i] + kY, y);
         if (rd_or<float>(h->link[i] + kWidth) != bw || rd_or<float>(h->link[i] + kHeight) != bh)
             g.button_resize(h->link[i], context, bw, bh);
-        show(h->link[i], context, grid_shown && link);
+        show(h->link[i], context, link ? alpha : 0);
         x += w + gap;
         if (!last) {
             set_text(h->sep[i], context, separator, kGrey, x, y, std::max(sep_w + 0.05f, h->area.x + h->area.w - x));
-            show(h->sep[i], context, grid_shown);
+            show(h->sep[i], context, alpha);
             x += sep_w + gap;
         } else {
-            show(h->sep[i], context, false);
+            show(h->sep[i], context, 0);
         }
     }
     h->shown = path;
+}
+
+// ---- one sort button -------------------------------------------------------------------------------------------------
+void open(Ptr grid, Ptr context, const std::string& path);
+float rf(Ptr at) { return rd_or<float>(at); }
+// Only the grids of the player's own vehicles have folders: the Workshop's and the others' get no Folders only.
+bool has_folders(Ptr grid) { return grid == save_grid() || headers.count(grid) != 0 || lists_saves(grid); }
+// The game's two sort buttons and, where there are folders, a third for Folders only, made with the game's own call, all where None is; only the
+// current state's is shown. The search box takes the freed room. Made once per grid build (the buttons it has).
+SortButton* sort_button(Ptr grid, Ptr context) {
+    if (!make_sort_button || !sort_fields.none || !usable_grid(grid)) return nullptr;
+    const Ptr none = rd_or<Ptr>(grid + sort_fields.none), atoz = rd_or<Ptr>(grid + sort_fields.atoz);
+    const Ptr search = rd_or<Ptr>(grid + sort_fields.search);
+    if (!none || !atoz || !search) return nullptr;
+    SortButton& b = sort_buttons[grid];
+    const Ptr row = rd_or<Ptr>(none + kParent);
+    // A grid built anew can get all the same addresses; the third button is ours only while it is in the row.
+    const bool ours_there = b.folders && row && has_child(row, b.folders);
+    const bool placed = b.none == none && b.atoz == atoz && b.search == search && row && b.row == row && rf(atoz + kX) == rf(none + kX);
+    if (placed && ours_there) return &b;
+    const bool want_folders = has_folders(grid);
+    if (placed && !want_folders) return b.folders = 0, &b;
+    if (!row || rd_or<Ptr>(atoz + kParent) != row) return nullptr;
+    const float x = rf(none + kX), y = rf(none + kY), w = rf(none + kWidth);
+    Ptr folders = 0;
+    if (want_folders) {
+        GameString icon{}, tooltip{};
+        if (!make_string(kFolderIcon, icon) || !make_string("Sort: Folders", tooltip)) return nullptr;
+        folders = make_sort_button(0, context, &icon, &tooltip, 0); // takes and frees both strings
+        if (!folders) return nullptr;
+        g.add_child(row, context, folders);
+        wr(folders + kX, x), wr(folders + kY, y);
+        if (placed) { // the grid turned out to hold the player's own vehicles
+            b.folders = folders;
+            return &b;
+        }
+    }
+    const float gap = std::max(0.f, rf(atoz + kX) - (x + w)); // the game's, between its two buttons
+    wr(atoz + kX, x), wr(atoz + kY, y);
+    // The search box moves left into the room the second button had, keeping its right edge.
+    const float sx = rf(search + kX);
+    const float new_x = x + w + gap;
+    if (sx > new_x) wr(search + kX, new_x), wr(search + kWidth, rf(search + kWidth) + (sx - new_x));
+    b = SortButton{.sort = rd_or<int32_t>(grid + sort_fields.mode) == 2 ? Sort::atoz : Sort::none,
+                   .none = none, .atoz = atoz, .folders = folders, .search = search, .row = row};
+    return &b;
+}
+void show_sort(Ptr context, const SortButton& b, uint8_t alpha) {
+    show(b.none, context, b.sort == Sort::none ? alpha : 0);
+    show(b.atoz, context, b.sort == Sort::atoz ? alpha : 0);
+    show(b.folders, context, b.sort == Sort::folders ? alpha : 0);
+}
+void pass_hover(Ptr context, Ptr from, Ptr to) {
+    constexpr size_t kContextHovered = 0x188, kHovered = 0x1d, kTooltip = 0x88, kEntered = 0xa1, kLeft = 0xa2;
+    constexpr size_t kTooltipDuration = 0x80, kTooltipStep = 0x84;
+    if (!tooltip_show || from == to || !is(from, point_button_vtable) || !is(to, point_button_vtable)) return;
+    if (rd_or<Ptr>(context + kContextHovered) != from || !rd_or<uint8_t>(from + kHovered)) return;
+    slot<HoverLook>(from, kSlotHoverOff)(from, context);
+    wr(from + kHovered, uint8_t(0));
+    wr(context + kContextHovered, to);
+    wr(to + kHovered, uint8_t(1));
+    slot<HoverLook>(to, kSlotHoverOn)(to, context);
+    const Ptr tooltip = rd_or<Ptr>(to + kTooltip);
+    if (!is(tooltip, tooltip_vtable)) return;
+    tooltip_show(tooltip);
+    const uint32_t duration = rd_or<uint32_t>(tooltip + kTooltipDuration);
+    if (duration) wr(tooltip + kTooltipStep, duration - 1);
+    wr(to + kEntered, uint8_t(1));
+    wr(to + kLeft, uint8_t(0));
+}
+// A press in the grid: on the sort button, the next state (the game gets the press its mode needs).
+void pressed_hook(Ptr grid, Ptr context, Ptr element) {
+    if (!active) return original_pressed(grid, context, element);
+    std::unique_lock guard(lock);
+    SortButton* b = sort_button(grid, context);
+    if (!b || !element || (element != b->none && element != b->atoz && element != b->folders)) {
+        guard.unlock();
+        return original_pressed(grid, context, element);
+    }
+    const Sort was = b->sort;
+    b->sort = was == Sort::none ? Sort::atoz : was == Sort::atoz && b->folders ? Sort::folders : Sort::none;
+    const Ptr game_press = b->sort == Sort::atoz ? b->atoz : b->none;
+    const SortButton now = *b;
+    guard.unlock();
+    original_pressed(grid, context, game_press); // the game's own sort (and its search box cleared)
+    guard.lock();
+    show_sort(context, now, alpha_of(grid));
+    // Into or out of Folders only: the folder opened again, so the game's group filter shows its cards anew (and the
+    // card hook above hides the vehicles while Folders only is on).
+    if (now.sort == Sort::folders || was == Sort::folders) open(grid, context, open_folder(grid));
+    pass_hover(context, element, now.sort == Sort::none ? now.none : now.sort == Sort::atoz ? now.atoz : now.folders);
 }
 
 // The grid shows or hides its header's controls (the dropdown and + among them): ours go after.
@@ -868,6 +999,9 @@ void grid_visible_hook(Ptr grid, Ptr context, uint64_t shown) {
     original_grid_visible(grid, context, shown);
     if (!active) return;
     std::lock_guard guard(lock);
+    if (grid_alpha.size() > 256) grid_alpha.clear();
+    grid_alpha[grid] = uint8_t(shown);
+    if (SortButton* b = sort_button(grid, context)) show_sort(context, *b, uint8_t(shown));
     const auto it = headers.find(grid);
     if (it == headers.end() || !header_alive(grid, it->second)) return;
     update_header(grid, context, open_folder(grid));
@@ -1292,6 +1426,42 @@ bool install() {
     const bool action_ok = in_image(action) && pattern_in(action, 0x200, sf::action_dispatch);
     const Ptr grid_visible = grid_vtable ? rd_or<Ptr>(grid_vtable + kGridVisibleSlot * 8) : 0;
     g.load_fill = reinterpret_cast<LoadFill>(load_fill);
+    const Ptr pressed = grid_vtable ? rd_or<Ptr>(grid_vtable + kGridPressedSlot * 8) : 0;
+    make_sort_button = reinterpret_cast<MakeSortButton>(native_find_pattern(sf::sort_button));
+    if (in_image(pressed) && make_sort_button) {
+        uint8_t code[0x180] = {};
+        if (read_raw(code, pressed, sizeof code)) {
+            auto field = [&](std::initializer_list<uint8_t> op, size_t& out) {
+                size_t hits = 0;
+                for (size_t i = 0; i + op.size() + 4 <= sizeof code; ++i)
+                    if (std::equal(op.begin(), op.end(), code + i)) {
+                        uint32_t d = 0;
+                        std::memcpy(&d, code + i + op.size(), 4);
+                        if (!hits++) out = d;
+                        else if (out != d) out = 0; // two different: not the handler described
+                    }
+            };
+            field({0x4C, 0x3B, 0x81}, sort_fields.none);
+            field({0x48, 0x3B, 0xB7}, sort_fields.atoz);
+            field({0x48, 0x8B, 0x99}, sort_fields.search);
+            field({0xC7, 0x87}, sort_fields.mode);
+        }
+        const SortFields& f = sort_fields;
+        if (!f.none || f.atoz != f.none + 8 || !f.search || f.search >= f.none || !f.mode || f.mode < f.atoz ||
+            f.mode > 0x400)
+            sort_fields = {}, make_sort_button = nullptr;
+    }
+    if (make_sort_button) {
+        point_button_vtable = native_find_vtable("c_ui_element_point_button");
+        tooltip_vtable = native_find_vtable("c_ui_element_capsule_tooltip");
+        const Ptr hover_on = point_button_vtable ? rd_or<Ptr>(point_button_vtable + kSlotHoverOn * 8) : 0;
+        const Ptr hover_off = point_button_vtable ? rd_or<Ptr>(point_button_vtable + kSlotHoverOff * 8) : 0;
+        if (tooltip_vtable && in_image(hover_on) && in_image(hover_off) && pattern_in(hover_on, 1, sf::hover_on) &&
+            pattern_in(hover_off, 1, sf::hover_off))
+            tooltip_show = reinterpret_cast<TooltipShow>(native_find_pattern(sf::tooltip_show));
+        if (!tooltip_show) swlog("save folders: the sort button's hover isn't carried over (the game's buttons differ)");
+    }
+    if (!make_sort_button) swlog("save folders: the sort buttons differ from the supported version; they stay the game's");
 
     if (!g.game_new || !g.reserve || !g.grid_add || !g.row_ctor || !g.row_text || !relayout || !save_fill ||
         !g.dropdown_fill || !g.dropdown_select || !g.group_remove || !g.name_remove || !g.group_append ||
@@ -1314,7 +1484,8 @@ bool install() {
     build_time::set_card_visible(&card_visible);
     if (!detour(relayout, &relayout_hook, original_relayout) || !detour(save_fill, &save_fill_hook, original_save_fill) ||
         !detour(load_fill, &load_fill_hook, original_load_fill) || !detour(action, &action_hook, original_action) ||
-        !detour(grid_visible, &grid_visible_hook, original_grid_visible)) {
+        !detour(grid_visible, &grid_visible_hook, original_grid_visible) ||
+        (make_sort_button && !detour(pressed, &pressed_hook, original_pressed))) {
         qol::status(qol::save_folders, "unavailable: could not hook the menus");
         return false;
     }

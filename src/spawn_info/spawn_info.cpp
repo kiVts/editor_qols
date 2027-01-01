@@ -12,6 +12,7 @@
 #include "resolve.h"
 #include "sdk.h"
 #include "settings_copy/native_patterns.h"
+#include "xray/xray.h"
 
 #include <windows.h>
 #include <atomic>
@@ -203,14 +204,19 @@ struct BodyState {
     Bounds bounds;
     bool layout_ok=true, has_water=false;
     BodyCache weight;
+    size_t drag_missed=0, drag_faces=0; // compartments.h drag_glitch: faces the walk leaves out, the body's outer faces
+    std::vector<Ptr> drag_parts;  // the parts that cause it (only compared with live ones, never read)
+    uint64_t drag_hash=0;         // what they are for; the last ones stay while the next check runs
 };
 std::unordered_map<Ptr,BodyState> bodies;
 std::vector<hull::Part> scratch_parts;
+std::vector<Ptr> scratch_refs; // the native part of each of them
 std::vector<Water> scratch_water;
-bool async_weigh = false; // the hooks weigh spawner compartments in the background; the probe weighs inline
+bool async_weigh = false; // the hooks check and weigh hulls in the background; the probe does it inline
 
+// unsealed: the body has the drag glitch, so the game finds none of its sealed spaces and spawners in them stay empty.
 BodyCache weigh_body(const std::vector<hull::Part>& parts,const std::vector<Water>& water,
-                    bool supported,bool doors,double per_unit,double gas_unit) {
+                    bool supported,bool doors,double per_unit,double gas_unit,bool unsealed) {
     BodyCache result;
     std::vector<hull::Compartment> compartments;
     std::vector<hull::Contents> contents;
@@ -225,6 +231,7 @@ BodyCache weigh_body(const std::vector<hull::Part>& parts,const std::vector<Wate
             if(!tank_fields) { result.unknown=true; continue; }
             result.fluid+=hull::prefab_amount(w.capacity,w.kind,w.type,w.fill);
         } else if(w.kind==7 && w.type<13 && w.fill>0) {
+            if(unsealed) continue;
             if(!supported || doors || !geometry) { result.unknown=true; continue; }
             if(!registered) {
                 masks=hull::registration(*geometry,parts);
@@ -258,18 +265,43 @@ BodyCache weigh_body(const std::vector<hull::Part>& parts,const std::vector<Wate
     return result;
 }
 
-// Compartment fill for fluid spawners runs on one background thread, on copies: the parts, the water list and
+// The drag glitch check (the game's face pass over the body's parts): the faces left out (0: no glitch) and the outer
+// faces. Tens of ms on a big body.
+struct DragCheck { size_t missed=0, faces=0; std::vector<uint32_t> parts; };
+DragCheck check_drag(const std::vector<hull::Part>& parts) {
+    DragCheck r;
+    try {
+        hull::DragFaces faces;
+        const hull::Drag d=hull::drag_glitch(*geometry,parts,4000000,&faces);
+        if(d!=hull::Drag::unknown) {
+            r.faces=faces.biggest;
+            if(d==hull::Drag::glitch) { r.missed=faces.biggest?faces.biggest:1; r.parts=std::move(faces.parts); }
+        }
+    }
+    catch(const std::exception&) { r=DragCheck{}; }
+    return r;
+}
+
+std::vector<Ptr> refs_of(const DragCheck& d,const std::vector<Ptr>& refs) {
+    std::vector<Ptr> out;
+    for(const uint32_t i:d.parts) if(i<refs.size()) out.push_back(refs[i]);
+    return out;
+}
+
+// The drag check and the compartment fill for fluid spawners run on one background thread, on copies: the parts, the water list and
 // shared, never-changed geometry. It reads no game memory. The newest job per body replaces an older queued one.
 struct WeighJob {
     Ptr body=0;
     uint64_t hash=0;
     std::vector<hull::Part> parts;
+    std::vector<Ptr> refs; // the native parts, only handed back
     std::vector<Water> water;
     std::vector<SharedGeometry> keep; // keeps every geometry the parts point into alive
     bool supported=true, doors=false;
+    bool check=false, fill=false; // what there is to do: the drag check, the compartment fill
     double per_unit=0, gas_unit=0;
 };
-struct WeighResult { uint64_t hash=0; BodyCache weight; };
+struct WeighResult { uint64_t hash=0; bool fill=false; DragCheck drag; std::vector<Ptr> drag_parts; BodyCache weight; };
 struct Weigher {
     std::mutex mx;
     std::condition_variable wake;
@@ -280,11 +312,16 @@ struct Weigher {
 // Never destroyed: the detached worker may still be waiting on it while the process exits.
 Weigher& weigher() { static auto* w=new Weigher; return *w; }
 
-bool weigh_job(const WeighJob& job,BodyCache* out) {
-    try { *out=weigh_body(job.parts,job.water,job.supported,job.doors,job.per_unit,job.gas_unit); return true; }
+bool weigh_job(const WeighJob& job,WeighResult* out) {
+    try {
+        if(job.check) { out->drag=check_drag(job.parts); out->drag_parts=refs_of(out->drag,job.refs); }
+        if(job.fill)
+            out->weight=weigh_body(job.parts,job.water,job.supported,job.doors,job.per_unit,job.gas_unit,out->drag.missed>0);
+        return true;
+    }
     catch(...) { return false; }
 }
-bool guarded_weigh(const WeighJob* job,BodyCache* out) {
+bool guarded_weigh(const WeighJob* job,WeighResult* out) {
     __try { return weigh_job(*job,out); }
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -300,8 +337,8 @@ void weigh_worker() {
             w.queued.erase(it);
         }
         WeighResult result;
-        result.hash=job.hash;
-        if(!guarded_weigh(&job,&result.weight)) { result.weight=BodyCache{}; result.weight.unknown=true; }
+        result.hash=job.hash; result.fill=job.fill;
+        if(!guarded_weigh(&job,&result)) { result.weight=BodyCache{}; result.weight.unknown=true; }
         std::lock_guard lock(w.mx);
         w.done[job.body]=result;
     }
@@ -314,12 +351,12 @@ void submit(WeighJob&& job) {
     if(!w.started) { w.started=true; std::thread(weigh_worker).detach(); }
     w.wake.notify_one();
 }
-bool take(Ptr body,uint64_t hash,BodyCache& out) {
+bool take(Ptr body,uint64_t hash,WeighResult& out) {
     Weigher& w=weigher();
     std::lock_guard lock(w.mx);
     auto it=w.done.find(body);
     if(it==w.done.end() || it->second.hash!=hash) return false;
-    out=it->second.weight;
+    out=it->second;
     w.done.erase(it);
     return true;
 }
@@ -333,6 +370,9 @@ struct Summary {
     double empty = 0, fluid = 0;
     bool fluid_known = false, uncounted_spawners = false, layout_ok = true;
     bool fluid_pending = false; // a spawner compartment is still being filled in the background
+    size_t drag_missed = 0, drag_faces = 0; // faces the hull passes leave out, outer faces of all bodies
+    std::vector<Ptr> drag_parts;            // the parts that cause it
+    bool drag_glitch() const { return hull::drag_matters(drag_missed, drag_faces); }
     Bounds bounds;
 };
 
@@ -380,7 +420,7 @@ void rebuild(Ptr body,BodyState& b,uint64_t context,double per_unit,double gas_u
     b.valid=false;
     b.parts.clear(); b.keys.clear(); b.watch.clear(); b.own.clear(); b.cursor=0;
     b.bounds=Bounds{}; b.layout_ok=true; b.has_water=false;
-    scratch_parts.clear(); scratch_water.clear();
+    scratch_parts.clear(); scratch_refs.clear(); scratch_water.clear();
     bool supported=true,doors=!door_manual_vtable || !door_custom_vtable;
     uint64_t hash=context;
     if (!each(body + fields.parts, [&](Ptr part) {
@@ -457,6 +497,7 @@ void rebuild(Ptr body,BodyState& b,uint64_t context,double per_unit,double gas_u
                     }
                 }
                 scratch_parts.push_back({position,rotation,&g->data});
+                scratch_refs.push_back(part);
             }
             if (p.water) {
                 const int kind = rd<int>(def, 0xecc);
@@ -474,24 +515,34 @@ void rebuild(Ptr body,BodyState& b,uint64_t context,double per_unit,double gas_u
         b.layout_ok = false;
     b.has_water=!scratch_water.empty();
     hash_value(hash,supported); hash_value(hash,doors);
-    if((!b.weighed || b.weigh_hash!=hash) && !(b.pending && b.pending_hash==hash)) {
-        b.weighed=false; b.pending=false;
-        // Only a spawner's compartment fill is slow; tanks and spawner-free bodies are weighed right here.
+    const bool known=b.weighed && b.weigh_hash==hash && b.drag_hash==hash;
+    if(!known && !(b.pending && b.pending_hash==hash)) {
+        b.pending=false;
+        // Slow on a big body: the drag check and a spawner's compartment fill. Tanks and spawner-free bodies are weighed
+        // right here.
+        const bool check=geometry && supported && !doors;
         const bool fill=std::any_of(scratch_water.begin(),scratch_water.end(),
             [](const Water& w) { return w.kind==7 && w.type<13 && w.fill>0; });
-        if(async_weigh && fill) {
+        const bool later=async_weigh && (check || fill);
+        if(!later || !check) {
+            const DragCheck d=check?check_drag(scratch_parts):DragCheck{};
+            b.drag_missed=d.missed; b.drag_faces=d.faces; b.drag_hash=hash; b.drag_parts=refs_of(d,scratch_refs);
+        }
+        b.weighed=!(later && fill);
+        if(b.weighed) {
+            b.weight=weigh_body(scratch_parts,scratch_water,supported,doors,per_unit,gas_unit,b.drag_missed>0);
+            b.weigh_hash=hash;
+        }
+        if(later) {
             WeighJob job;
             job.body=body; job.hash=hash;
-            job.parts=scratch_parts; job.water=scratch_water;
+            job.parts=scratch_parts; job.refs=scratch_refs; job.water=scratch_water;
             job.keep=b.own;
             for(const auto& [def,g]:definitions) job.keep.push_back(g);
-            job.supported=supported; job.doors=doors; job.per_unit=per_unit; job.gas_unit=gas_unit;
+            job.supported=supported; job.doors=doors; job.check=check; job.fill=fill;
+            job.per_unit=per_unit; job.gas_unit=gas_unit;
             submit(std::move(job));
             b.pending=true; b.pending_hash=hash;
-        } else {
-            b.weight=weigh_body(scratch_parts,scratch_water,supported,doors,per_unit,gas_unit);
-            b.weigh_hash=hash;
-            b.weighed=true;
         }
     }
     b.context=context;
@@ -514,6 +565,8 @@ Summary summarize(Ptr editor) {
         if(!std::isfinite(f)) { s.layout_ok=false; return s; }
     s.uncounted_spawners=!water_fields || !water_vtable;
     ++generation;
+    std::vector<const BodyState*> glitched; // per body, with what its walk misses (an unordered_map keeps its entries where they are)
+    std::vector<size_t> missed;
     bool complete = each(vehicle, [&](Ptr body) {
         if (!body) return;
         const float body_gravity=weigh?rd<float>(body,fields.body_gravity):0;
@@ -529,13 +582,21 @@ Summary summarize(Ptr editor) {
         if(!current(body,b,context)) rebuild(body,b,context,per_unit,gas_unit);
         if(!b.layout_ok || !s.bounds.merge(b.bounds)) s.layout_ok=false;
         if(b.pending) {
-            BodyCache w;
-            if(take(body,b.pending_hash,w)) { b.weight=w; b.weigh_hash=b.pending_hash; b.weighed=true; b.pending=false; }
+            WeighResult r;
+            if(take(body,b.pending_hash,r)) {
+                b.drag_missed=r.drag.missed; b.drag_faces=r.drag.faces; b.drag_hash=b.pending_hash; b.drag_parts=r.drag_parts;
+                if(r.fill) { b.weight=r.weight; b.weigh_hash=b.pending_hash; b.weighed=true; }
+                b.pending=false;
+            }
         }
-        if(b.pending) { s.fluid_pending=true; return; }
+        s.drag_missed += b.drag_missed; s.drag_faces += b.drag_faces;
+        glitched.push_back(&b); missed.push_back(b.drag_missed);
+        if(!b.weighed) { s.fluid_pending=true; return; }
         s.fluid+=b.weight.fluid;
         s.uncounted_spawners=s.uncounted_spawners || b.weight.unknown || (!weigh && b.has_water);
     });
+    for(const size_t i:hull::drag_bodies(missed,s.drag_faces))
+        s.drag_parts.insert(s.drag_parts.end(),glitched[i]->drag_parts.begin(),glitched[i]->drag_parts.end());
     if(!complete) s.layout_ok=false;
     else {
         std::erase_if(bodies,[](const auto& entry) { return entry.second.seen!=generation; });
@@ -558,9 +619,10 @@ bool summarized = false;     // `last` holds a real summary (not just the start-
 uint64_t last_attempt_ms = 0;
 
 // No C++ objects needing unwinding in this frame, so SEH is allowed: a bad read turns into "show the game's text".
+void summarize_into(Ptr editor, Summary* out) { *out = summarize(editor); }
 bool safe_summarize(Ptr editor, Summary* out) {
     __try {
-        *out = summarize(editor);
+        summarize_into(editor, out);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -641,6 +703,16 @@ bool read_empty(Ptr editor, double* out) {
 // spawner's compartment fill starts in the background right away): by the time the cursor reaches Spawn the text is
 // usually final. While the tooltip shows (or without the alpha binding), every frame.
 constexpr uint64_t kHiddenCheckMs = 250;
+// While the mouse is on Spawn and the tooltip says the vehicle has the drag glitch: the parts that cause it flash red, the rest of it see-through (xray.h).
+void flash_drag_parts() {
+    static std::vector<Ptr> shown;
+    const bool on = alpha_offset && tooltip_shown() && summarized && last.layout_ok && last.drag_glitch();
+    const std::vector<Ptr> none;
+    const std::vector<Ptr>& wanted = on ? last.drag_parts : none;
+    if (wanted == shown) return;
+    shown = wanted;
+    xray::flash(shown);
+}
 void mass_hook(swml4::patch::Registers& r) {
     const uint64_t now = GetTickCount64();
     double empty = 0;
@@ -651,6 +723,7 @@ void mass_hook(swml4::patch::Registers& r) {
         if (!checked_summarize(r.r13, &last)) { last = Summary{}; last.layout_ok = false; }
         summarized = true;
     }
+    flash_drag_parts();
     std::string text;
     if (!summarized) {
         // Not looked at yet: say so. This text also lets the layout hook recognise the Spawn tooltip.
@@ -674,7 +747,10 @@ void cost_hook(swml4::patch::Registers& r) {
     if (!summarized || !last.layout_ok || last.bounds.empty()) return;
     auto* str = reinterpret_cast<NativeString*>(r.rbp - 0x11);
     if (!str->data) return;
-    set_text(str, std::string(str->data, str->length) + dimensions_text(last.bounds, styles_hooked));
+    // A red line before the dimensions when a body has the drag glitch (style <1> is the red the layout hook sets).
+    const std::string glitch = !last.drag_glitch() ? std::string()
+        : styles_hooked ? std::string("\n<1>Drag glitch is present<0>") : std::string("\nDrag glitch is present");
+    set_text(str, std::string(str->data, str->length) + glitch + dimensions_text(last.bounds, styles_hooked));
 }
 
 Ptr find(const char* name, const char* pattern) {
@@ -733,8 +809,8 @@ void bind_fluid() {
 }
 
 // The 5 bytes each mid-hook relocates (the last instructions of the windows above).
-constexpr uint8_t kMassExpected[] = {0x90, 0x4C, 0x89, 0x75, 0xDF}; // nop; mov [rbp-0x21], r14
-constexpr uint8_t kCostExpected[] = {0x90, 0x48, 0x89, 0x7D, 0x9F}; // nop; mov [rbp-0x61], rdi
+constexpr uint8_t kMassExpected[] = {0x90, 0x4C, 0x89, 0x75, 0xDF};
+constexpr uint8_t kCostExpected[] = {0x90, 0x48, 0x89, 0x7D, 0x9F};
 
 // The editor's vehicle, its empty mass and the bodies' parts ring, from the tooltip builder's own code: both of its
 // windows must name the same vehicle field, and the parts ring must be one {data, cap, head, count} record.

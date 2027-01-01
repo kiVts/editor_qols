@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0
+
+Logic editor search and signal filter, second hotbar, custom colour pages; Link Tracer included.
+
 ## 0.7.1
 
 Chat mute button and line breaks; drag glitch blocks flash red; menu fixes.

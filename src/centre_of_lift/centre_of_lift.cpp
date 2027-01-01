@@ -6,6 +6,7 @@
 
 #include "game.h"
 #include "hooks.h"
+#include "live_settings.h"
 #include "log.h"
 #include "resolve.h"
 #include "sdk_v3.hpp"
@@ -27,8 +28,21 @@ size_t g_com_preference = 0, g_vehicle = 0, g_vehicle_transform = 0, g_body_tran
 constexpr uint32_t kMaxBodies = 1024, kMaxParts = 400000;
 constexpr uint32_t kComColour = 0xe840da, kLiftColour = 0xffbf59; // native ABGR: purple, blue
 constexpr const char* kTitle = "VEHICLE CENTRES";
-std::string g_body; // the tooltip text, with the reference flight from the settings
-double g_speed = kSpeed, g_alpha = kAlpha;
+// The reference flight from the settings, which can change while the game runs.
+struct Flight {
+    int speed = 50, angle = 5; // m/s; degrees
+    double alpha() const { return angle * 3.14159265358979323846 / 180; }
+    bool operator==(const Flight&) const = default;
+};
+std::atomic<Flight> g_flight{Flight{}};
+std::string tooltip_text()
+{
+    const Flight f = g_flight.load(std::memory_order_relaxed);
+    return "Toggle visibility of the vehicle's centre of mass (purple) and centre of lift (blue).\n"
+           "The centre of lift is where the game's air lift acts in level flight at " + std::to_string(f.speed) +
+           " m/s, nose " + std::to_string(f.angle) + " degrees up: on every upward-facing block and on wings and fins. "
+           "Keep it near or just behind the centre of mass.";
+}
 
 using ComFn = float*(__fastcall*)(Ptr vehicle, float* out); // the game's centre of mass, world, as its draw calls it
 ComFn g_com = nullptr;
@@ -139,7 +153,6 @@ bool vehicle_fields(Ptr com_draw, Ptr com_fn)
     auto at = [](Ptr p, size_t off) { return size_t(disp32(reinterpret_cast<const uint8_t*>(p + off))); };
     g_com_preference = at(com_draw, 3), g_vehicle = at(com_draw, 42), g_vehicle_transform = at(com_draw, 49);
     if (at(com_draw, 95) != g_vehicle) return false;
-    // In its loop over the bodies (rbx): x * m[0] + y * m[4] + z * m[8] + m[12], and so on.
     const auto* code = reinterpret_cast<const uint8_t*>(com_fn);
     const long t = find_once(code, 0x200,
         "F3 0F 59 93 ?? ?? 00 00 0F 28 C5 F3 0F 59 83 ?? ?? 00 00 F3 0F 10 5C 24 28 0F 28 CB F3 0F 59 8B ?? ?? 00 00 "
@@ -279,6 +292,7 @@ struct Result {
     bool read = false;
     Lift lift;
     size_t faces = 0, surfaces = 0;
+    Flight flight;
 };
 Result g_result;
 
@@ -295,18 +309,19 @@ const Result& centre(Ptr vehicle)
         g_result.vehicle = vehicle, g_result.read = false, g_result.lift = Lift{};
         return g_result;
     }
-    if (g_result.vehicle == vehicle && g_result.read && signature == g_result.signature) return g_result;
+    const Flight flight = g_flight.load(std::memory_order_relaxed);
+    if (g_result.vehicle == vehicle && g_result.read && signature == g_result.signature && flight == g_result.flight) return g_result;
     Shape shape;
     Lift lift;
     try {
-        if (build(bodies, shape)) lift = centre_of_lift::lift(shape, g_speed, g_alpha);
+        if (build(bodies, shape)) lift = centre_of_lift::lift(shape, flight.speed, flight.alpha());
     } catch (...) {
         lift = Lift{};
     }
-    g_result.vehicle = vehicle, g_result.signature = signature, g_result.read = true, g_result.lift = lift;
+    g_result.vehicle = vehicle, g_result.signature = signature, g_result.flight = flight, g_result.read = true, g_result.lift = lift;
     g_result.faces = shape.faces.size(), g_result.surfaces = shape.surfaces.size();
     swlog("centre of lift: %zu air faces, %zu wing / fin parts, %.0f N at %.0f m/s (%.0f N from wing parts), at %.2f %.2f %.2f m%s",
-          g_result.faces, g_result.surfaces, lift.total, g_speed, lift.wings, lift.centre.x, lift.centre.y, lift.centre.z,
+          g_result.faces, g_result.surfaces, lift.total, double(flight.speed), lift.wings, lift.centre.x, lift.centre.y, lift.centre.z,
           lift.ok ? "" : " (not shown: too little lift)");
     return g_result;
 }
@@ -339,10 +354,11 @@ void __fastcall marker_detour(void* self, Ptr renderer, const void* camera, void
 // tooltip_fit. Realistic Aero writes its own text into it; then only the panel is fitted.
 bool tooltip_rule(const std::string& title, const std::string& body, std::string& new_title, std::string& new_body)
 {
-    const bool ours = title == "CENTRE OF MASS" || title == kTitle || body == g_body ||
+    const std::string text = tooltip_text();
+    const bool ours = title == "CENTRE OF MASS" || title == kTitle || body == text ||
                       (body.find("Toggle visibility of the vehicle") != std::string::npos && body.find("centre of mass") != std::string::npos);
     if (!ours) return false;
-    if (!realistic_aero_loaded()) new_title = kTitle, new_body = g_body;
+    if (!realistic_aero_loaded()) new_title = kTitle, new_body = text;
     return true;
 }
 } // namespace
@@ -355,15 +371,20 @@ bool off(const char* why)
     return false;
 }
 
-bool install(int speed, int angle)
+Flight setting()
 {
-    speed = speed < 20 ? 20 : speed > 150 ? 150 : speed;
-    angle = angle < 0 ? 0 : angle > 20 ? 20 : angle;
-    g_speed = speed, g_alpha = angle * 3.14159265358979323846 / 180;
-    g_body = "Toggle visibility of the vehicle's centre of mass (purple) and centre of lift (blue).\n"
-             "The centre of lift is where the game's air lift acts in level flight at " + std::to_string(speed) +
-             " m/s, nose " + std::to_string(angle) + " degrees up: on every upward-facing block and on wings and fins. "
-             "Keep it near or just behind the centre of mass.";
+    return {int(swml2::integer(L"general", L"centre_of_lift_speed", 50, 20, 150)), int(swml2::integer(L"general", L"centre_of_lift_angle", 5, 0, 20))};
+}
+void read_live()
+{
+    const Flight now = setting();
+    if (g_flight.exchange(now) != now) swlog("centre of lift: level flight at %d m/s, nose %d degrees up now (settings)", now.speed, now.angle);
+}
+
+bool install()
+{
+    const auto [speed, angle] = setting();
+    g_flight = Flight{speed, angle};
     if (!resolve(kResolveEditor) || !addrs().editor_ok) {
         return off("editor code not recognised");
     }
@@ -424,6 +445,7 @@ bool install(int speed, int angle)
         return off("could not hook the centre of mass draw");
     }
     tooltip_fit::add(&tooltip_rule);
+    settings_follow(&read_live);
     qol::status(qol::centre_of_lift, "on");
     swlog("centre of lift: blue marker with the Centre of Mass button, level flight at %d m/s, nose %d degrees up (wing area +0x%x, "
           "normal +0x%x, flags +0x%x)", speed, angle, g_def_area, g_def_side, g_def_mirror);

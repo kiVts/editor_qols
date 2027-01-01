@@ -1,22 +1,19 @@
 #include "build_area.h"
 #include "area_limits.h"
 #include "native_patterns.h"
+#include "column/editor_column.h"
 #include "qol_status.h"
-#include "settings_copy/native_patterns.h"
 #include "build_time/native_patterns.h"
 #include "spawn_info/native_patterns.h"
-#include "native_ui_signatures.h"
 #include "preserving_thunk.h"
 #include "game.h"
 #include "hooks.h"
 #include "log.h"
 #include "resolve.h"
 #include <windows.h>
-#include <array>
 #include <atomic>
 #include <cstring>
 #include <string>
-#include <unordered_map>
 
 // Build Outside Bench. A toggle under Editor Warnings in the editor's right-hand column. On, the editor's workbench
 // size (the box every placement, paste, Move tool and symmetry plane is held in) becomes the 512-block hard limit
@@ -38,15 +35,6 @@ constexpr size_t kPartPosition = 0x18;
 constexpr uint32_t kMaxBodies = 1024, kMaxParts = 400000;
 constexpr const char* kTitle = "BUILD OUTSIDE BENCH";
 constexpr const char* kBody = "Build past the edges of the workbench, up to 254 blocks from the middle in every direction.";
-constexpr size_t kY = 0x0c, kWidth = 0x10, kHeight = 0x14, kVisible = 0x1c, kChildren = 0x30;
-constexpr size_t kBoxColumn = 0x60, kColumnBackground = 0x58, kColumnLast = 0xa8;
-constexpr float kPitch = 0.14f;
-constexpr size_t kEnabled = 0xa0, kHovered = 0x1d, kToggleState = 0x100;
-constexpr size_t kSlotRelease = 18, kSlotRoundedResize = 34, kSlotUpdate = 3, kVtableCopySlots = 64;
-constexpr uint32_t kTooltipColor = 0xff27292a;
-
-struct GameString { char* data; uint32_t len, cap; };
-struct Ring { Ptr data; uint32_t capacity, head, count; };
 
 using FitComponent = uint64_t (*)(Ptr editor, Ptr part, Ptr position);
 using EditRequest = void (*)(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr);
@@ -57,32 +45,9 @@ using VehicleBounds = void (*)(Ptr vehicle, double* out);
 using BenchOutline = void (*)(Ptr editor, Ptr draw, Ptr centre, const float* size);
 using CameraClamp = void (*)(Ptr editor, Ptr input, Ptr scene);
 using Load = uint64_t (*)(Ptr editor, Ptr app, Ptr state, Ptr path, uint64_t kind);
-using ToggleButton = Ptr (*)(Ptr unused, float x, float y, uint32_t anchor, GameString* icon, uint32_t event,
-                             uint32_t kind, Ptr bound);
-using AddChild = Ptr (*)(Ptr parent, Ptr context, Ptr child);
-using Release = void (*)(Ptr self, Ptr input, Ptr context, Ptr events);
-using BoxUpdate = void (*)(Ptr box, Ptr traversal, Ptr context, Ptr extra);
-using RoundedResize = void (*)(Ptr self, Ptr context, float width, float height);
-using Reserve = void (*)(GameString*, uint32_t);
-using GameNew = Ptr (*)(size_t);
-using CapsuleTooltip = Ptr (*)(Ptr self, float, float, float, float, uint32_t color, int32_t style);
-using AttachTooltip = Ptr (*)(Ptr button, Ptr context, Ptr capsule);
-using ToolTooltip = Ptr (*)(Ptr self, GameString* title, GameString* body, float width);
-using TooltipContent = void (*)(Ptr capsule, Ptr context, Ptr content);
-using StateSet = void (*)(Ptr state, uint8_t on);
-using StateGet = uint8_t (*)(Ptr state);
 
 struct Natives {
     VehicleBounds vehicle_bounds{};
-    ToggleButton toggle_button{};
-    AddChild add_child{};
-    RoundedResize rounded_resize{};
-    Reserve reserve{};
-    GameNew game_new{};
-    CapsuleTooltip capsule_tooltip{};
-    AttachTooltip attach_tooltip{};
-    ToolTooltip tool_tooltip{};
-    TooltipContent tooltip_content{};
 } g;
 FitComponent original_fit_component{};
 EditRequest original_edit_request{};
@@ -93,25 +58,15 @@ EnterBoundsDone original_enter_bounds_done{};
 BenchOutline original_bench_outline{};
 CameraClamp original_camera_clamp{};
 Load original_load{};
-BoxUpdate original_box_update{};
-Release original_release{};
 
 Ptr image_begin = 0, image_end = 0;
-Ptr vt_editor = 0, vt_toggle = 0, vt_rounded = 0;
+Ptr vt_editor = 0;
 int32_t scene_grid = 0, grid_size = 0; // from camera_grid
 
 // State. Every hook runs on the game's main thread; the button press only sets a flag for the editor's frame.
 std::atomic<bool> on{false}, want_press{false}, faulted{false};
 Size3 bench{};          // the workbench size the editor copied at its last enter
 Ptr bench_editor = 0;   // which editor that was
-float column_pad = -1;  // the column's height under its last toggle (0.165 on the stock layout)
-std::unordered_map<Ptr, float> box_base_y; // each settings box's own y, before the column moved up
-
-struct VtableCopy {
-    std::array<Ptr, kVtableCopySlots + 1> slots{};
-    Ptr table() { return reinterpret_cast<Ptr>(&slots[1]); }
-} button_table;
-bool button_table_ready = false;
 
 // ---- guarded memory ------------------------------------------------------------------------------
 bool read_raw(void* out, Ptr from, size_t size) {
@@ -123,45 +78,11 @@ template <class T> bool rd(Ptr at, T& out) { return read_raw(&out, at, sizeof(T)
 template <class T> T rd_or(Ptr at, T fallback = {}) { T v{}; return rd(at, v) ? v : fallback; }
 bool in_image(Ptr p) { return p >= image_begin && p < image_end; }
 
-std::string type_name(Ptr table) {
-    if (!in_image(table)) return {};
-    Ptr col = rd_or<Ptr>(table - 8);
-    uint32_t signature = 0, type_rva = 0, self_rva = 0;
-    if (!in_image(col) || !rd(col, signature) || signature != 1 || !rd(col + 12, type_rva) || !rd(col + 20, self_rva) ||
-        image_begin + self_rva != col) return {};
-    char buffer[160]{};
-    if (!read_raw(buffer, image_begin + type_rva + 0x10, sizeof buffer - 1)) return {};
-    return buffer;
-}
-bool is_column(Ptr object) {
-    static Ptr known = 0;
-    const Ptr table = rd_or<Ptr>(object);
-    if (!table) return false;
-    if (table == known) return true;
-    const std::string name = type_name(table);
-    if (name != ".?AUsettings_box@c_ui_vehicle_editor_settings_box@@" &&
-        name != ".?AVsettings_box@c_ui_vehicle_editor_settings_box@@") return false;
-    known = table;
-    return true;
-}
-
 Ptr find(const char* name) { // the first form that matches (a name can have two)
     for (const auto& p : patterns::all)
         if (!std::strcmp(p.name, name))
             if (const Ptr at = native_find_pattern(p.bytes)) return at;
     swlog("build outside bench: game code \"%s\" not found (game updated?)", name);
-    return 0;
-}
-Ptr shared(const char* name) {
-    for (const auto& p : esc::patterns::all) // the first form that matches (a name can have two)
-        if (!std::strcmp(p.name, name))
-            if (const Ptr at = native_find_pattern(p.bytes)) return at;
-    for (const auto& p : esc::patterns::all)
-        if (!std::strcmp(p.name, name)) {
-            const Ptr at = native_find_pattern(p.bytes);
-            if (!at) swlog("build outside bench: game code \"%s\" not found (game updated?)", name);
-            return at;
-        }
     return 0;
 }
 
@@ -332,111 +253,6 @@ void bounds_blocks_hook(Ptr vehicle, double* out) {
     for (int i = 0; i < 3; ++i) out[i + 3] = out[i];
 }
 
-bool state_interface_ok(Ptr secondary_table) {
-    uint8_t set[4]{}, get[5]{};
-    return read_raw(set, rd_or<Ptr>(secondary_table), 4) && read_raw(get, rd_or<Ptr>(secondary_table + 8), 5) &&
-        !std::memcmp(set, "\x88\x51\x28\xC3", 4) &&
-        (!std::memcmp(get, "\x0F\xB6\x41\x28\xC3", 5) || !std::memcmp(get, "\x8A\x41\x28\xC3", 4));
-}
-// ---- the button ----------------------------------------------------------------------------------
-GameString make_string(const char* text) {
-    GameString s{};
-    const auto n = uint32_t(std::strlen(text));
-    g.reserve(&s, n + 1);
-    if (!s.data || s.cap < n + 1) return {};
-    std::memcpy(s.data, text, n + 1);
-    s.len = n;
-    return s;
-}
-Ptr child_with_table(Ptr parent, Ptr table) {
-    Ring ring{};
-    if (!rd(parent + kChildren, ring) || ring.count > ring.capacity || ring.count > 4096 || (ring.count && !ring.data))
-        return 0;
-    for (uint32_t i = 0; i < ring.count; ++i) {
-        const Ptr child = rd_or<Ptr>(ring.data + (uint64_t(ring.head) + i) % ring.capacity * 8);
-        if (child && rd_or<Ptr>(child) == table) return child;
-    }
-    return 0;
-}
-// The button's own release: the native one flips a toggle only for buttons with an editor event, and this one has
-// none (it isn't the editor's), so a click is the same test made here.
-void release_hook(Ptr self, Ptr input, Ptr context, Ptr events) {
-    const bool click = rd_or<uint8_t>(self + kEnabled) && rd_or<uint8_t>(self + kHovered);
-    original_release(self, input, context, events);
-    if (click) want_press = true;
-}
-bool prepare_table() {
-    if (button_table_ready) return true;
-    for (size_t i = 0; i <= kVtableCopySlots; ++i)
-        if (!rd(vt_toggle - 8 + i * 8, button_table.slots[i])) return false;
-    button_table.slots[1 + kSlotRelease] = reinterpret_cast<Ptr>(&release_hook);
-    return button_table_ready = true;
-}
-Ptr make_button(Ptr column, Ptr context, float y) {
-    auto icon = make_string("resize"); // the game's icon of the selection tool's Resize Grid
-    if (!icon.data) return 0;
-    const Ptr button = g.toggle_button(0, 0.f, y, 2 /*top right, as the column's own*/, &icon, 0 /*no editor event*/,
-                                       3, 0);
-    if (!button || rd_or<Ptr>(button) != vt_toggle) return 0;
-    g.add_child(column, context, button);
-    // A tooltip to the left, made as the column makes its own.
-    const Ptr capsule = g.game_new(0xa8);
-    g.capsule_tooltip(capsule, 0.021f, -0.07f, 0.f, 0.f, kTooltipColor, 2);
-    const Ptr tooltip = g.attach_tooltip(button, context, capsule);
-    const Ptr content = g.game_new(0xa0);
-    auto title = make_string(kTitle);
-    auto body = make_string(kBody);
-    g.tool_tooltip(content, &title, &body, 0.56f);
-    g.tooltip_content(tooltip, context, content);
-    *reinterpret_cast<Ptr*>(button) = button_table.table();
-    swlog("build outside bench: button added at y %.3f", y);
-    return button;
-}
-void set_float(Ptr at, float value) {
-    if (rd_or<float>(at) != value) *reinterpret_cast<float*>(at) = value;
-}
-// The column gets one more row: it grows by one pitch (its background with it, through the rounded rectangle's own
-// size method so the drawn shape follows) and the settings box, centred on the right edge, moves up by half a pitch,
-// so the column's bottom stays where it was. Absolute values, every update.
-void update_column(Ptr box, Ptr context) {
-    const Ptr column = rd_or<Ptr>(box + kBoxColumn);
-    if (!column || !is_column(column)) return;
-    const Ptr last = rd_or<Ptr>(column + kColumnLast), background = rd_or<Ptr>(column + kColumnBackground);
-    if (!last || rd_or<Ptr>(last) != vt_toggle || !background || rd_or<Ptr>(background) != vt_rounded) return;
-    Ptr button = child_with_table(column, button_table.table());
-    if (!button) {
-        const float last_y = rd_or<float>(last + kY), height = rd_or<float>(column + kHeight);
-        if (column_pad < 0) column_pad = height + last_y; // 1.45 - 1.285 on the stock layout
-        if (!(column_pad > 0.f && column_pad < 0.5f)) return;
-        box_base_y[box] = rd_or<float>(box + kY);
-        button = make_button(column, context, last_y - kPitch);
-        if (!button || !state_interface_ok(rd_or<Ptr>(button + kToggleState))) {
-            if (button) *reinterpret_cast<uint8_t*>(button + kVisible) = 0; // no dead button on screen
-            faulted = true;
-            on = false;
-            sync(bench_editor);
-            qol::status(qol::build_area, "unavailable: the game's editor buttons differ from the supported version");
-            return;
-        }
-    }
-    const float height = -rd_or<float>(button + kY) + column_pad;
-    if (rd_or<float>(background + kHeight) != height)
-        g.rounded_resize(background, context, rd_or<float>(background + kWidth), height);
-    set_float(column + kHeight, height);
-    set_float(box + kHeight, height);
-    if (auto base = box_base_y.find(box); base != box_base_y.end()) set_float(box + kY, base->second + kPitch / 2);
-    const Ptr state = button + kToggleState;
-    const Ptr state_table = rd_or<Ptr>(state);
-    auto get = reinterpret_cast<StateGet>(rd_or<Ptr>(state_table + 8));
-    auto set = reinterpret_cast<StateSet>(rd_or<Ptr>(state_table));
-    if (in_image(reinterpret_cast<Ptr>(get)) && in_image(reinterpret_cast<Ptr>(set)) && (get(state) != 0) != on)
-        set(state, on ? 1 : 0);
-}
-void box_update_hook(Ptr box, Ptr traversal, Ptr context, Ptr extra) {
-    if (!faulted) update_column(box, context);
-    original_box_update(box, traversal, context, extra);
-}
-
 // The editor and vehicle fields, out of the patterns: the fit tests must read the same workbench size (x, y, z side by
 // side) and the same place on the bench (3 doubles); the part walk names the vehicle editor enter's rebuild reads.
 bool editor_fields(Ptr fit_component, Ptr fit_voxel, Ptr enter_bounds_done) {
@@ -478,55 +294,36 @@ bool install() {
     const Ptr fit_component = find("fit_component"), fit_voxel = find("fit_voxel");
     const Ptr enter_bounds_done = find("enter_bounds_done"), outline = find("bench_outline");
     const Ptr camera = find("camera_clamp"), camera_grid = find("camera_grid");
-    const Ptr release = find("toggle_release"), box_update = find("box_update");
     Ptr load = native_find_pattern(build_time::patterns::editor_load_1_15_28); // Build Time hooks it too (chained)
     if (!load) load = native_find_pattern(build_time::patterns::editor_load);
     const Ptr edit_request = find("edit_request"), bounds_blocks = find("bounds_blocks");
     g.vehicle_bounds = reinterpret_cast<VehicleBounds>(find("vehicle_bounds"));
-    g.toggle_button = reinterpret_cast<ToggleButton>(find("toggle_button"));
-    g.add_child = reinterpret_cast<AddChild>(find("add_child"));
-    g.reserve = reinterpret_cast<Reserve>(shared("string_reserve"));
-    g.game_new = reinterpret_cast<GameNew>(shared("game_new"));
-    g.capsule_tooltip = reinterpret_cast<CapsuleTooltip>(shared("capsule_tooltip"));
-    g.attach_tooltip = reinterpret_cast<AttachTooltip>(shared("attach_tooltip"));
-    g.tool_tooltip = reinterpret_cast<ToolTooltip>(shared("tool_tooltip"));
-    g.tooltip_content = reinterpret_cast<TooltipContent>(shared("tooltip_content"));
-    Ptr rounded_resize = 0;
-    for (const auto& s : kNativeUiSignatures)
-        if (!std::strcmp(s.name, "rounded_resize")) rounded_resize = native_find_pattern(s.pattern);
     vt_editor = native_find_vtable("c_game_state_vehicle_editor");
-    vt_toggle = native_find_vtable("c_ui_element_point_button_toggle");
-    vt_rounded = native_find_vtable("c_ui_element_rounded_rectangle");
-    const Ptr vt_box = native_find_vtable("c_ui_vehicle_editor_settings_box");
-    if (!fit_component || !fit_voxel || !enter_bounds_done || !outline || !camera || !camera_grid || !release ||
-        !box_update || !load || !g.vehicle_bounds || !g.toggle_button || !g.add_child || !g.reserve || !g.game_new ||
-        !g.capsule_tooltip || !g.attach_tooltip || !g.tool_tooltip || !g.tooltip_content || !rounded_resize ||
-        !vt_editor || !vt_toggle || !vt_rounded || !vt_box) {
+    if (!fit_component || !fit_voxel || !enter_bounds_done || !outline || !camera || !camera_grid || !load ||
+        !g.vehicle_bounds || !vt_editor) {
         qol::status(qol::build_area, "unavailable: the game's editor code differs from the supported version");
         return false;
     }
-    // The classes' own slots must be the functions the patterns found, and the camera's workbench read must sit in
-    // the camera function where the patterns' builds have it.
+    // The camera's workbench read must sit in the camera function where the patterns' builds have it.
     int32_t scene_disp = 0, size_disp = 0;
-    const bool release_ok = rd_or<Ptr>(vt_toggle + kSlotRelease * 8) == release;
-    const bool update_ok = rd_or<Ptr>(vt_box + kSlotUpdate * 8) == box_update;
-    const bool resize_ok = rd_or<Ptr>(vt_rounded + kSlotRoundedResize * 8) == rounded_resize;
     const bool grid_ok = camera_grid == camera + patterns::kCameraGridAt &&
         rd(camera_grid + patterns::kCameraGridScene, scene_disp) && rd(camera_grid + patterns::kCameraGridSize, size_disp) &&
         scene_disp > 0 && scene_disp < 0x100000 && size_disp > 0 && size_disp < 0x1000;
     const bool fields_ok = editor_fields(fit_component, fit_voxel, enter_bounds_done);
-    if (!release_ok || !update_ok || !resize_ok || !grid_ok || !fields_ok) {
-        swlog("build outside bench: slots %d %d %d, camera read %d, editor fields %d", release_ok, update_ok, resize_ok,
-              grid_ok, fields_ok);
+    if (!grid_ok || !fields_ok) {
+        swlog("build outside bench: camera read %d, editor fields %d", grid_ok, fields_ok);
         qol::status(qol::build_area, "unavailable: the game's editor code differs from the supported version");
         return false;
     }
     scene_grid = scene_disp;
     grid_size = size_disp;
-    g.rounded_resize = reinterpret_cast<RoundedResize>(rounded_resize);
-    original_release = reinterpret_cast<Release>(release);
+    // Its button in the editor's right-hand column (editor_column).
+    if (!editor_column::install("build outside bench")) {
+        qol::status(qol::build_area, "unavailable: the game's editor column differs from the supported version");
+        return false;
+    }
     void* voxel_thunk = preserving_thunk::build(reinterpret_cast<const void*>(&fit_voxel_impl));
-    if (!voxel_thunk || !prepare_table()) {
+    if (!voxel_thunk) {
         qol::status(qol::build_area, "unavailable: no memory for its hooks");
         return false;
     }
@@ -534,12 +331,24 @@ bool install() {
         !hook_address(fit_voxel, voxel_thunk, reinterpret_cast<void**>(&original_fit_voxel)) ||
         !detour(enter_bounds_done, &enter_bounds_done_hook, original_enter_bounds_done) ||
         !detour(load, &load_hook, original_load) || !detour(camera, &camera_clamp_hook, original_camera_clamp) ||
-        !detour(outline, &bench_outline_hook, original_bench_outline) ||
-        !detour(box_update, &box_update_hook, original_box_update)) {
+        !detour(outline, &bench_outline_hook, original_bench_outline)) {
         faulted = true; // hooks already made stay in place and pass every call on
         qol::status(qol::build_area, "unavailable: could not hook the editor");
         return false;
     }
+    editor_column::Row row;
+    row.icon = "resize"; // the game's icon of the selection tool's Resize Grid
+    row.title = kTitle;
+    row.body = kBody;
+    row.pressed = [] { want_press = true; };
+    row.lit = [] { return on.load(); };
+    row.failed = [] {
+        faulted = true;
+        on = false;
+        sync(bench_editor);
+        qol::status(qol::build_area, "unavailable: the game's editor buttons differ from the supported version");
+    };
+    editor_column::add(row);
     // Taking a big vehicle back to the workbench: optional, the rest works without it.
     const bool returns = edit_request && bounds_blocks && detour(edit_request, &edit_request_hook, original_edit_request) &&
                          detour(bounds_blocks, &bounds_blocks_hook, original_bounds_blocks);

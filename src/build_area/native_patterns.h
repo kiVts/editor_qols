@@ -6,8 +6,6 @@ inline constexpr Pattern all[] = {
     // part's rotated voxel box, adds the vehicle's place on the bench, and needs every side inside
     // +-(size - 2) / 2 of the bench's size in blocks.
     {"fit_component", "48 8B C4 48 89 58 08 48 89 68 10 48 89 70 18 57 41 56 41 57 48 81 EC B0 00 00 00 F3 0F 10 81 ?? ?? 00 00 48 8B F2 F3 0F 10 1D ?? ?? ?? ?? 4D 8B F0 F3 0F 10 15 ?? ?? ?? ?? F3 0F 5C C3 F3 0F 10 89 ?? ?? 00 00 0F 29 70 D8 F3 0F 5C CB F2 0F 10 B1 ?? ?? 00 00 0F 29 78 C8 F2 0F 10 B9 ?? ?? 00 00 44 0F 29 40 B8 F2 44 0F 10 81 ?? ?? 00 00 44 0F 29 48 A8 F3 0F 59 C2 44 0F 29 50 98 44 0F 29 58 88 48 8B 02 48 8D 54 24 20 44 0F 5A D8 F3 0F 10 81 ?? ?? 00 00 48 8B CE 44 0F 29 64 24 40 44 0F 29 6C 24 30"},
-    // Editor: does one voxel of a body fit (editor, {int position[3], body*}); bool. The selection tool's move and
-    // paste. One caller keeps r9 across it: hooked behind a register-preserving thunk.
     {"fit_voxel", "48 8B C4 48 81 EC 98 00 00 00 F3 0F 10 1D ?? ?? ?? ?? 0F 57 E4 F3 0F 2A 62 08 F3 0F 10 15 ?? ?? ?? ?? F3 0F 10 81 ?? ?? 00 00 F3 0F 10 89 ?? ?? 00 00 F3 0F 5C C3 0F 10 A9 ?? ?? 00 00 0F 29 70 E8 F3 0F 5C CB 0F 29 78 D8 0F 57 F6 F3 0F 2A 72 04 F3 0F 59 C2 0F 57 FF F3 0F 2A 3A F3 0F 59 CA 44 0F 29 40 C8 44 0F 29 48 B8 44 0F 5A C9 0F 57 C9 44 0F 29 50 A8 44 0F 29 58 98 44 0F 5A D8 44 0F 29 60 88 F3 0F 10 81 ?? ?? 00 00 48 8B 42 10 F3 0F 5C C3 F2 0F 10 1D ?? ?? ?? ?? 48 05 ?? ?? 00 00"},
     // Editor: rebuild the list of the vehicle's parts (editor). Editor enter calls it after copying the workbench size
     // and measuring the vehicle, right before it throws away a vehicle bigger than the workbench.
@@ -35,6 +33,6 @@ inline constexpr int kFitSizeX = 31, kFitSizeY = 146, kFitSizeZ = 65, kFitOffset
 inline constexpr int kVoxelSizeX = 38, kVoxelSizeY = 136, kVoxelSizeZ = 46, kVoxelOffsetX = 57;
 inline constexpr int kEnterVehicle = 42;
 inline constexpr int kCameraGridAt = 0x42f; // camera_grid's offset in camera_clamp (all six builds)
-inline constexpr int kCameraGridScene = 0x1b; // disp32 of mov rax, [rsi + scene's workbench]
-inline constexpr int kCameraGridSize = 0x38;  // disp32 of movss xmm10, [rax + size x] (y and z follow at +4, +8)
+inline constexpr int kCameraGridScene = 0x1b;
+inline constexpr int kCameraGridSize = 0x38;
 } // namespace build_area::patterns
